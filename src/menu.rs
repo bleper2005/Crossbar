@@ -12,7 +12,7 @@ pub enum Snd { Move, Enter, Back, Panel, No, Start, Launch, /** another tab, cha
 #[derive(Clone, Copy, PartialEq)]
 pub enum Set { Dash, Colour, Daylight, Sparkles, Music, Sounds, Cheats, Clock, Intro, Updates }
 #[derive(Clone, PartialEq)]
-pub enum Act { None, /** look into a folder; empty = all drives */ Browse(PathBuf), IsoMenu(PathBuf), CopyIso(PathBuf), AddIso(PathBuf), DropIso(PathBuf), UseFolder(PathBuf), DropFolder(PathBuf), OpenFolder, Update, /** copies or deletes saves; true = the question was answered */ Job(Box<Job>, bool), UsbSave(usize), UsbOther(usize), Kept(usize), Restores(usize, usize), /** asks first: what happens, the button, then this */ Sure(&'static str, &'static str, Box<Act>), Open, Play(usize), Setting(Set), GameInfo(usize), SaveInfo(usize, usize), TrophyInfo(usize, usize), XboxGame(usize), Profile, EditName, EditMotto, RenameGame(usize), Picture(usize), Usb, Load(usize), Quit, Pick(Set, usize), /** only in the Guide */ Resume, Stay, Ask(Box<Act>), CheatsNow, Leave, Switch(usize), TurnOff }
+pub enum Act { None, /** look into a folder; empty = all drives */ Browse(PathBuf), IsoMenu(PathBuf), CopyIso(PathBuf), AddIso(PathBuf), DropIso(PathBuf), UseFolder(PathBuf), DropFolder(PathBuf), OpenFolder, Update, Discord, /** copies or deletes saves; true = the question was answered */ Job(Box<Job>, bool), UsbSave(usize), UsbOther(usize), Kept(usize), Restores(usize, usize), /** asks first: what happens, the button, then this */ Sure(&'static str, &'static str, Box<Act>), Open, Play(usize), Setting(Set), GameInfo(usize), SaveInfo(usize, usize), TrophyInfo(usize, usize), XboxGame(usize), Profile, EditName, EditMotto, RenameGame(usize), Picture(usize), Usb, Load(usize), Quit, Pick(Set, usize), /** only in the Guide */ Resume, Stay, Ask(Box<Act>), CheatsNow, Leave, Switch(usize), TurnOff }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pic { Icon(&'static str), Cover(usize), Tile(usize), Me, /** the picture of an earned achievement: game, number */ Badge(usize, usize), /** the same for a game that is only in the Xbox profile */ Online(usize) }
 #[derive(Clone)]
@@ -29,7 +29,7 @@ struct Info { pic: Pic, rows: Vec<(String, String)>, text: String, a: f32, open:
 enum Phase { Intro, Menu, Leaving, Gone, Returning }
 
 /// What the main program has to do after input or time passed.
-pub enum Do { Play(usize), Browse(PathBuf), OpenFolder, Update, Job(Job, bool), Rename(String), Picture(usize), UsbFind, UsbLoad(Vec<Found>), UsbCancel, Quit, Saved, /** back into the game, and open the cheat menu there */ Resume(bool), /** end the game, then perhaps start this one */ Leave(Option<usize>), TurnOff }
+pub enum Do { Play(usize), Browse(PathBuf), OpenFolder, Update, Discord, Job(Job, bool), Rename(String), Picture(usize), UsbFind, UsbLoad(Vec<Found>), UsbCancel, Quit, Saved, /** back into the game, and open the cheat menu there */ Resume(bool), /** end the game, then perhaps start this one */ Leave(Option<usize>), TurnOff }
 
 /// A game on a USB drive.
 #[derive(Clone)]
@@ -173,7 +173,7 @@ impl Menu {
         let s = |i, t: &str, v: String, s| Item::new(Pic::Icon(i), t, v, Act::Setting(s));
         let settings = vec![s("screen", "Dashboard", DASHES[self.dash].0.into(), Set::Dash), s("colour", "Color", COLOURS[self.cfg.colour.min(13)].0.into(), Set::Colour), s("sun", "Brightness Follows the Time of Day", on(self.cfg.daylight), Set::Daylight), s("sparkle", "Sparkles", on(self.cfg.sparkles), Set::Sparkles),
             s("music", "Menu Music", vol(if self.dash > 0 { self.cfg.music360 } else { self.cfg.music }), Set::Music), s("speaker", "Menu Sounds", vol(self.cfg.sounds), Set::Sounds), 
-            s("cheat", "Cheat Menu in Games", if self.cfg.cheat_menu { "On (Back + D-pad up)".into() } else { "Off".into() }, Set::Cheats), s("clock", "Clock", if c24 { "24 hours" } else { "12 hours" }.into(), Set::Clock), s("play", "Opening Animation", on(self.cfg.intro), Set::Intro), s("update", "Automatic Updates", on(self.cfg.updates), Set::Updates), Item::new(Pic::Icon("info"), "Check for Updates", format!("Version {}", env!("CARGO_PKG_VERSION")), Act::Update).id("check")];
+            s("cheat", "Cheat Menu in Games", if self.cfg.cheat_menu { "On (Back + D-pad up)".into() } else { "Off".into() }, Set::Cheats), s("clock", "Clock", if c24 { "24 hours" } else { "12 hours" }.into(), Set::Clock), s("play", "Opening Animation", on(self.cfg.intro), Set::Intro), s("update", "Automatic Updates", on(self.cfg.updates), Set::Updates), Item::new(Pic::Icon("info"), "Check for Updates", format!("Version {}", env!("CARGO_PKG_VERSION")), Act::Update).id("check"), Item::new(Pic::Icon("words"), "Discord Server", "For questions, problems and ideas", Act::Discord).id("discord")];
         let mut games: Vec<Item> = g.iter().enumerate().map(|(i, x)| { let mut it = Item::new(Pic::Cover(i), x.name.clone(), if x.played == 0 { "Not played yet".into() } else { format!("Last played {}", date(x.played, c24)) }, Act::Play(i)).id(x.file());
             it.options = vec![("Start".into(), Act::Play(i)), ("Rename".into(), Act::RenameGame(i)), ("Information".into(), Act::GameInfo(i))]; if self.cfg.isos.contains(&x.iso) { it.options.push(("Remove from Crossbar".into(), Act::Sure("It leaves the menu. The file is not deleted.", "Remove It", Box::new(Act::DropIso(x.iso.clone()))))); } it }).collect();
         if games.is_empty() { let mut i = Item::new(Pic::Icon("disc"), "No games yet", "Press here to add your own .iso files", Act::Browse(PathBuf::new())).id("none"); i.kids = self.walk_items(0); games.push(i); }
@@ -202,7 +202,7 @@ impl Menu {
         let sum = |f: &dyn Fn(&Item) -> usize, v: &[Item]| v.iter().map(f).sum::<usize>(); let ns = sum(&|i| i.kids.len(), &saves); let na = self.score().2;
         let play = |i: usize| games.get(i).filter(|g| matches!(g.act, Act::Play(_))).map(|g| { let mut g = g.clone(); g.title = format!("Play {}", g.title); g.id = format!("play:{}", g.id); g });
         let lib = folder("game", "My Games", "games", format!("{n} {}", if n == 1 { "game" } else { "games" }), games.clone()); let ach = folder("trophies", "Achievements", "achievements", format!("{na} earned"), trophies.clone()); let sav = folder("saves", "Saved Games", "saves", format!("{ns} {}", if ns == 1 { "save" } else { "saves" }), saves.clone());
-        let all = vec![dash.clone(), cheat.clone(), music.clone(), sound.clone(), intro.clone(), clock.clone(), updates.clone(), check.clone()]; let sys = folder("console", "System Settings", "settings", "Dashboard, sounds and more".into(), all.clone()); let with = |mut v: Vec<Item>, x: Option<Item>| { v.extend(x); v };
+        let all = vec![dash.clone(), cheat.clone(), music.clone(), sound.clone(), intro.clone(), clock.clone(), updates.clone(), check.clone(), settings.iter().find(|i| i.act == Act::Discord).unwrap().clone()]; let sys = folder("console", "System Settings", "settings", "Dashboard, sounds and more".into(), all.clone()); let with = |mut v: Vec<Item>, x: Option<Item>| { v.extend(x); v };
         let xbox = user[0].kids.iter().find(|i| i.id == "xbox").cloned(); let tile = xbox.clone().map_or(info.clone(), |x| x.id("info"));
         match self.dash {
             1 => vec![("Xbox Live", "user", with(with(vec![info, name, pic, motto], xbox), play(0))), ("Games", "game", with(vec![lib, ach, sav, usb], play(0))), ("Media", "music", with(vec![music, sound, intro], play(0))), ("System", "console", with(vec![dash, cheat, clock, updates, check, close], play(0)))],
@@ -316,6 +316,7 @@ impl Menu {
             Act::UseFolder(p) => { self.cfg.game_folders.push(p); self.build(); self.say("The games in this folder are in Crossbar now"); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
             Act::DropFolder(p) => { let home = self.cfg.home.clone(); let mut n = 0; self.cfg.game_folders.retain(|x| { n += 1; n == 1 || home.join(x) != p }); self.build(); self.say("Crossbar does not use this folder any more"); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
             Act::OpenFolder => { self.sounds.push(Snd::Enter); return Some(Do::OpenFolder); }
+            Act::Discord => { self.sounds.push(Snd::Enter); return Some(Do::Discord); }
             Act::Update => { self.say("Looking for updates…"); self.note_t = 60.; self.sounds.push(Snd::Enter); return Some(Do::Update); }
             Act::Job(..) if self.moving => { self.say("Another save is still being copied"); self.sounds.push(Snd::No); }
             Act::Job(j, yes) => { self.moving = true; self.say("One moment…"); self.note_t = 600.; self.sounds.push(Snd::Enter); return Some(Do::Job(*j, yes)); }
