@@ -116,7 +116,7 @@ impl Menu {
     /// Over a game nothing else is drawn, only its last picture.
     pub(super) fn guide_only(&self, g: &mut Gfx, art: &mut Art, b: &mut Batch, w: f32) -> Option<Globals> {
         if self.phase != Phase::Gone || !self.playing || !self.guide.in_game() { return None; }
-        b.add(WHITE, [0., 0., w, 720.], Look::color([0., 0., 0., 1.])); if let Some(t) = self.guide.shot { b.add(t, [0., 0., w, 720.], Look::alpha(1.)); }
+        b.add(WHITE, [0., 0., w, 720.], Look::color([0., 0., 0., 1.])); if let Some(t) = self.guide.shot { let (a, c) = g.get(t); let v = (1. - 720. / w * a / c).max(0.) / 2.; b.add(t, [0., 0., w, 720.], Look { uv: [0., v, 1., 1. - v], ..Look::alpha(1.) }); }
         self.draw_guide(g, art, b, w); Some(Globals { view: [w, 720., self.time, 0.], ..Default::default() })
     }
     pub(super) fn draw_guide(&self, g: &mut Gfx, art: &mut Art, b: &mut Batch, w: f32) {

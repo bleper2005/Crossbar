@@ -8,8 +8,26 @@ fn tool(exe: &Path) -> Command { let mut c = Command::new(exe); c.stdin(Stdio::n
 
 pub fn find(exe: &Path, out: &Path, also: &[PathBuf]) -> Result<Vec<Found>, String> {
     let o = tool(exe).arg("find").arg(out).args(also).output().map_err(|e| format!("The USB drives could not be read: {e}"))?; let t = String::from_utf8_lossy(&o.stdout);
-    let v = t.lines().filter_map(|l| { let c: Vec<&str> = l.strip_prefix("@game\t")?.split('\t').collect(); (c.len() == 5).then(|| Found { path: c[1].into(), name: c[2].into(), size: c[3].parse().unwrap_or(0), have: c[4] == "have", bad: c[4] == "unfinished" }) }).collect::<Vec<_>>();
+    let v = t.lines().filter_map(|l| { let c: Vec<&str> = l.strip_prefix("@game\t")?.split('\t').collect(); (c.len() == 5).then(|| Found { path: c[1].into(), name: c[2].into(), size: c[3].parse().unwrap_or(0), have: c[4] == "have", bad: c[4] == "unfinished", disc: c[0] == "disc" }) }).collect::<Vec<_>>();
     if v.is_empty() { if let Some(p) = t.lines().find_map(|l| l.strip_prefix("@problem ")) { return Err(format!("The USB drive could not be read: {p}")); } if !o.status.success() { return Err(String::from_utf8_lossy(&o.stderr).trim().to_string()); } } Ok(v)
+}
+
+/// Is this where a 360 puts an installed game? Content\0000000000000000\<title>\00004000\<name>
+fn install(p: &Path) -> bool {
+    let n: Vec<String> = p.ancestors().take(5).filter_map(|a| Some(a.file_name()?.to_string_lossy().to_uppercase())).collect(); let hex = |s: &str, l| s.len() == l && s.bytes().all(|b| b.is_ascii_hexdigit());
+    n.len() == 5 && !n[0].ends_with(".ISO") && matches!(&*n[1], "00004000" | "00007000") && hex(&n[2], 8) && hex(&n[3], 16) && n[4] == "CONTENT"
+}
+/// Deletes installed games from a USB drive. `now` is what was found a moment ago: only games whose ISO file is still on this PC go, and installs the 360 did not finish.
+pub fn clear(now: &[Found], want: &[PathBuf]) -> Result<String, String> {
+    let (mut n, mut bad, mut root) = (0, vec![], None);
+    for p in want {
+        let Some(f) = now.iter().find(|f| f.path == *p && f.disc && (f.have || f.bad) && install(p)) else { bad.push(format!("{} stays, because its ISO file is not on this PC.", now.iter().find(|f| f.path == *p).map_or("One game", |f| &f.name))); continue };
+        let mut d = p.as_os_str().to_os_string(); d.push(".data"); let gone = |r: std::io::Result<()>| match r { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e), _ => Ok(()) };
+        if let Err(e) = gone(std::fs::remove_dir_all(&d)).and_then(|_| gone(std::fs::remove_file(p))) { bad.push(format!("{} could not be deleted: {e}.", f.name)); continue; }
+        for a in p.ancestors().skip(1).take(2) { let _ = std::fs::remove_dir(a); } n += 1; root = p.ancestors().nth(5); // only empty folders go
+    }
+    let free = root.and_then(|r| crate::saves::drive(r.into())).map(|d| format!(". {} free on {}", crate::menu::size(d.free), d.name)).unwrap_or_default();
+    if bad.is_empty() { Ok(format!("{} deleted{free}", if n == 1 { "1 game".into() } else { format!("{n} games") })) } else { Err(format!("{}{}", if n > 0 { format!("{n} deleted. ") } else { String::new() }, bad.join(" "))) }
 }
 
 enum Line { Part(PathBuf), Write(u64, u64), Check(u64, u64), Text(String) }
@@ -72,3 +90,19 @@ impl Job {
 }
 /// Deletes an unfinished ISO of ours, and nothing else.
 pub fn clean(p: &Path) { if p.to_string_lossy().to_lowercase().ends_with(".iso.part") { let _ = std::fs::remove_file(p); } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    #[test] fn only_loaded_installs_are_deleted() {
+        let b = std::env::temp_dir().join(format!("crossbar-usb-{}", std::process::id())); let _ = fs::remove_dir_all(&b); let all = b.join("Content/0000000000000000");
+        let game = |t: &str, n: &str, head: bool| { let d = all.join(t).join("00004000"); let p = d.join(n); fs::create_dir_all(d.join(format!("{n}.data"))).unwrap(); fs::write(d.join(format!("{n}.data/Data0000")), b"x").unwrap(); if head { fs::write(&p, b"LIVE").unwrap(); } p };
+        let (a, c, e, s) = (game("41560817", "AA", true), game("4D530919", "BB", true), game("545407F2", "CC", false), game("545407F2", "DD", true)); let iso = b.join("Games/Mine.iso"); fs::create_dir_all(iso.parent().unwrap()).unwrap(); fs::write(&iso, b"iso").unwrap();
+        let odd = all.join("41560817/00004000/Game.iso"); fs::write(&odd, b"iso").unwrap(); let save = b.join("Content/EB18000000000001/41560817/00000001/save"); fs::create_dir_all(save.parent().unwrap()).unwrap(); fs::write(&save, b"save").unwrap();
+        let f = |p: &PathBuf, have, bad, disc| Found { path: p.clone(), name: "G".into(), size: 1, have, bad, disc }; let now = [f(&a, true, false, true), f(&c, false, false, true), f(&e, false, true, true), f(&s, true, false, true), f(&iso, true, false, false), f(&odd, true, false, true), f(&save, true, false, true)];
+        let r = clear(&now, &[a.clone(), c.clone(), e.clone(), iso.clone(), odd.clone(), save.clone(), b.join("unknown")]); assert!(r.as_ref().is_err_and(|t| t.starts_with("2 deleted.")), "{r:?}");
+        assert!(!a.exists() && !a.with_extension("data").exists() && !e.with_extension("data").exists()); assert!(c.exists() && c.with_extension("data").join("Data0000").exists() && s.exists() && s.with_extension("data").exists() && iso.exists() && odd.exists() && save.exists());
+        assert!(clear(&now, &[s.clone()]).unwrap().starts_with("1 game deleted")); assert!(!all.join("545407F2").exists() && all.join("4D530919").exists()); assert!(clear(&now, &[s]).is_ok()); let _ = fs::remove_dir_all(&b);
+    }
+}

@@ -25,6 +25,8 @@ struct List { items: Vec<Item>, sel: usize, pos: f32 }
 struct Cat { name: &'static str, icon: &'static str, list: List }
 struct Panel { title: String, pos: f32, rows: Vec<(String, Act)>, sel: usize, now: Option<usize>, a: f32, open: bool, before: usize }
 struct Info { pic: Pic, rows: Vec<(String, String)>, text: String, a: f32, open: bool }
+// short enough for the two lines of the 360 menus
+const KEPT: [&str; 3] = ["It stays on this PC. For the 360 you need the disc again.", "They stay on this PC. For the 360 you need the discs again.", "The 360 did not finish it. Delete it and install it again."];
 const ORDERS: [&str; 3] = ["Last Played", "Name", "Time Played"];
 /// The pictures of one or all games, one at a time over the whole screen.
 #[derive(Default)]
@@ -37,7 +39,7 @@ pub enum Do { Play(usize), Browse(PathBuf), OpenFolder, Update, Discord, Report(
 
 /// A game on a USB drive.
 #[derive(Clone)]
-pub struct Found { pub path: std::path::PathBuf, pub name: String, pub size: u64, pub have: bool, /** the 360 did not finish installing it */ pub bad: bool }
+pub struct Found { pub path: std::path::PathBuf, pub name: String, pub size: u64, pub have: bool, /** the 360 did not finish installing it */ pub bad: bool, /** installed by a 360, so not an .iso file */ pub disc: bool }
 /// Something in a folder: another folder, or a disc image.
 #[derive(Clone)]
 pub struct Entry { pub path: PathBuf, pub name: String, pub size: u64, pub dir: bool, /** the emulator can start it */ pub game: bool }
@@ -142,7 +144,7 @@ impl Menu {
         match r { Ok(t) => { self.say(&t); if !self.busy() { self.sounds.push(Snd::Enter); } } Err(_) if self.busy() => {}
             Err(Trouble::Replace(old, new, here)) => { self.typing.open = false; self.info.open = false; self.say(&format!("{} is from {}. The one you are copying is from {}.", if here { "The save on this PC" } else { "The one on the USB drive" }, date(old, c24), date(new, c24))); self.note_t = 30.; self.choose("Replace It?", vec![("Replace It (a backup is kept)".into(), Act::Job(Box::new(j), true))]); }
             Err(Trouble::Which(d)) => { self.typing.open = false; self.info.open = false; let rows = d.iter().map(|d| (d.name.clone(), Act::Job(Box::new(j.clone().at(&d.root)), false))).collect(); self.say("Which USB drive?"); self.choose("Which USB Drive?", rows); }
-            Err(Trouble::Failed(e)) => { self.panel.open = false; self.typing.open = false; self.show(Pic::Icon("usb"), vec![("Saves", "Not done".into())], e); self.sounds.push(Snd::No); } }
+            Err(Trouble::Failed(e)) => { self.panel.open = false; self.typing.open = false; self.show(Pic::Icon("usb"), vec![(if matches!(j, Job::ClearUsb(_)) { "USB" } else { "Saves" }, "Not done".into())], e); self.sounds.push(Snd::No); } }
     }
     pub fn mine(&self, i: usize, k: usize) -> saves::Mine { let g = &self.lib.games[i]; saves::mine(g, &g.saves[k]) }
     /// Everything about USB drives.
@@ -152,7 +154,9 @@ impl Menu {
         let mut add = |icon, t: &str, id: &str, sub: String, kids: Vec<Item>| if !kids.is_empty() { let mut i = Item::new(Pic::Icon(icon), t, sub, Act::Open).id(id); i.kids = kids; u.kids.push(i); };
         let new: Vec<&Found> = self.found.iter().filter(|f| !f.have && !f.bad).collect(); let sum: u64 = new.iter().map(|f| f.size).sum(); let mut k = vec![];
         if new.len() > 1 { k.push(Item::new(Pic::Icon("folder"), "Load All", format!("{} games   {}   {}", new.len(), size(sum), wait_text(need(sum))), Act::Load(usize::MAX))); }
-        k.extend(self.found.iter().enumerate().map(|(i, f)| Item::new(Pic::Icon("disc"), f.name.clone(), if f.have { "Already on this PC".into() } else if f.bad { "Unfinished. Install the disc again on the 360.".into() } else { format!("{}   {}", size(f.size), wait_text(need(f.size))) }, Act::Load(i)).id(format!("u{i}"))));
+        let mut list: Vec<(usize, &Found)> = self.found.iter().enumerate().collect(); list.sort_by_key(|(_, f)| (f.bad, f.have)); // new ones first
+        k.extend(list.into_iter().map(|(i, f)| Item::new(Pic::Icon("disc"), f.name.clone(), if f.have { "Already on this PC".into() } else if f.bad { "Unfinished. Install the disc again on the 360.".into() } else { format!("{}   {}", size(f.size), wait_text(need(f.size))) }, Act::Load(i)).id(format!("u{i}"))));
+        let old: Vec<&Found> = self.found.iter().filter(|f| f.have && f.disc).collect(); if !old.is_empty() { let t = format!("{}   {}", count(old.len(), "game"), size(old.iter().map(|f| f.size).sum())); k.push(Item::new(Pic::Icon("usb"), "Delete Loaded Games", format!("{t}   {} on this PC", if old.len() == 1 { "It stays" } else { "They stay" }), Act::Sure(KEPT[(old.len() > 1) as usize], "Delete from USB", Box::new(job(Job::ClearUsb(old.iter().map(|f| f.path.clone()).collect()))))).id("uclear")); }
         add("disc", "Load Games from USB", "ug", if new.is_empty() { "Nothing new".into() } else { format!("{} new", new.len()) }, k);
         let s = &self.usb.saves; let cover = |id: u32| self.lib.games.iter().position(|g| g.id == id).map_or(Pic::Icon("saves"), Pic::Cover); let mut k = vec![];
         if s.len() > 1 { k.push(Item::new(Pic::Icon("folder"), "Copy All to This PC", "Newer saves on this PC stay", job(Job::AllToPc(s.clone())))); }
@@ -360,7 +364,7 @@ impl Menu {
             Act::IsoMenu(p) => { let Some(e) = self.walk.iter().flat_map(|w| &w.1).find(|e| e.path == p).cloned() else { return None };
                 if !e.game { self.show(Pic::Icon("disc"), vec![("File", e.name)], "This is not an Xbox 360 game, or the file is damaged. Crossbar plays Xbox 360 games as .iso files.".into()); } else if self.lib.games.iter().any(|g| g.iso == p) { self.say("This game is already in Crossbar"); self.sounds.push(Snd::No); }
                 else { self.choose(e.name, vec![("Copy to the Games Folder".into(), Act::CopyIso(p.clone())), ("Play From Where It Is".into(), Act::AddIso(p))]); } }
-            Act::CopyIso(p) => { if self.loading.is_some() { self.say("Another game is still loading"); self.sounds.push(Snd::No); return None; } let Some(e) = self.walk.iter().flat_map(|w| &w.1).find(|e| e.path == p).cloned() else { return None }; self.sounds.push(Snd::Enter); return Some(Do::UsbLoad(vec![Found { path: p, name: e.name, size: e.size, have: false, bad: false }])); }
+            Act::CopyIso(p) => { if self.loading.is_some() { self.say("Another game is still loading"); self.sounds.push(Snd::No); return None; } let Some(e) = self.walk.iter().flat_map(|w| &w.1).find(|e| e.path == p).cloned() else { return None }; self.sounds.push(Snd::Enter); return Some(Do::UsbLoad(vec![Found { path: p, name: e.name, size: e.size, have: false, bad: false, disc: false }])); }
             Act::AddIso(p) => { if !self.cfg.isos.contains(&p) { self.cfg.isos.push(p); } self.say("Added to your games"); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
             Act::DropIso(p) => { self.cfg.isos.retain(|x| *x != p); self.say("Removed from Crossbar. The file is still there."); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
             Act::UseFolder(p) => { self.cfg.game_folders.push(p); self.build(); self.say("The games in this folder are in Crossbar now"); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
@@ -371,7 +375,7 @@ impl Menu {
                 if self.cfg.cheat_menu { v.push(("Cheat Menu", if ps { "Share and D-pad up, in some games" } else { "Back and D-pad up, in some games" }.into())); } v.push(("Full Screen", "Keyboard: F11".into())); if matches!(self.dash, 2..=6) { v.insert(0, ("Controls", "Controller and Keyboard".into())); } self.show(Pic::Icon("pad"), v, String::new()); }
             Act::Discord => { self.sounds.push(Snd::Enter); return Some(Do::Discord); }
             Act::Update => { self.say("Looking for updates…"); self.note_t = 60.; self.sounds.push(Snd::Enter); return Some(Do::Update); }
-            Act::Job(..) if self.moving => { self.say("Another save is still being copied"); self.sounds.push(Snd::No); }
+            Act::Job(..) if self.moving => { self.say("Something else is still being copied or deleted"); self.sounds.push(Snd::No); }
             Act::Job(j, yes) => { self.moving = true; self.say("One moment…"); self.note_t = 600.; self.sounds.push(Snd::Enter); return Some(Do::Job(*j, yes)); }
             Act::Sure(t, yes, a) => { self.say(t); self.note_t = 30.; self.choose("Are You Sure?", vec![(yes.into(), *a)]); self.panel.sel = 1; self.panel.pos = 1.; }
             Act::UsbSave(i) => { let Some(s) = self.usb.saves.get(i).cloned() else { return None }; let job = |j: Job| Act::Job(Box::new(j), false); let mut r = vec![("Copy to This PC".into(), job(Job::ToPc(s.clone(), false))), ("Move to This PC".into(), job(Job::ToPc(s.clone(), true)))];
@@ -411,7 +415,8 @@ impl Menu {
             Act::EditMotto => { let t = self.cfg.motto.clone(); self.edit("Motto", t, 30, false); }
             Act::Picture(i) => { self.sounds.push(Snd::Enter); return Some(Do::Picture(i)); }
             Act::Usb => { if self.loading.is_some() { self.page = true; self.sure = false; self.sounds.push(Snd::Enter); } else if !self.looking { self.looking = true; self.found.clear(); self.build(); self.say("Looking at the USB drives…"); self.note_t = 60.; self.sounds.push(Snd::Enter); return Some(Do::UsbFind); } }
-            Act::Load(i) if self.found.get(i).is_some_and(|f| f.bad) => { let n = self.found[i].name.clone(); self.show(Pic::Icon("usb"), vec![("USB", n)], "The 360 did not finish this install. Delete it on the 360, clean the disc and install it again.".into()); }
+            Act::Load(i) if self.found.get(i).is_some_and(|f| f.disc && (f.bad || f.have)) => { let f = self.found[i].clone(); let t = KEPT[if f.bad { 2 } else { 0 }]; self.say(if f.bad { t } else { "This game is already on this PC" }); self.note_t = 30.;
+                self.choose(f.name, vec![("Delete from USB".into(), Act::Sure(t, "Delete from USB", Box::new(Act::Job(Box::new(Job::ClearUsb(vec![f.path])), false))))]); }
             Act::Load(i) => { let v: Vec<Found> = self.found.iter().enumerate().filter(|(k, f)| !f.have && !f.bad && (i == usize::MAX || i == *k)).map(|f| f.1.clone()).collect(); if v.is_empty() { self.say("This game is already on this PC"); self.sounds.push(Snd::No); } else { self.sounds.push(Snd::Enter); return Some(Do::UsbLoad(v)); } }
             Act::Quit if self.loading.is_some() && !self.sure => { self.sure = true; self.say("A game is still loading. Press again to stop it and close."); self.sounds.push(Snd::No); }
             Act::Quit => { self.sounds.push(Snd::Back); return Some(Do::Quit); }
@@ -494,7 +499,7 @@ impl Menu {
     }
 
     pub fn draw(&self, g: &mut Gfx, art: &mut Art, b: &mut Batch) -> Globals {
-        b.clear(); art.set_scale(g, g.size.1 as f32 / 720.); let w = g_width(g); if let Some(gl) = self.guide_only(g, art, b, w) { return gl; } if self.dash > 0 { return self.draw_x(g, art, b); }
+        b.clear(); art.set_scale(g, g.tall() / 720.); let w = g_width(g); if let Some(gl) = self.guide_only(g, art, b, w) { return gl; } if self.dash > 0 { return self.draw_x(g, art, b); }
         let (mut wave, menu, mut black, mut slide) = (1., 1., 0., 0.); let mut menu: f32 = menu;
         match self.phase {
             Phase::Intro => { wave = ease((self.clock - 0.15) / 1.6); menu = 0.; black = 1. - ease(self.clock / 1.4); let a = ease((self.clock - 0.9) / 0.8) * ease((3.0 - self.clock) / 0.45);
@@ -600,4 +605,4 @@ impl Menu {
             for i in 0..3 { let p = 0.25 + 0.75 * (0.5 + 0.5 * (self.time * 4.2 - i as f32 * 0.9).sin()).powi(2); b.add(WHITE, [w / 2. - 19. + i as f32 * 16., 392., 6., 6.], Look { radius: 3., ..Look::alpha(a * p * 0.85) }); } }
     }
 }
-fn g_width(g: &Gfx) -> f32 { 720. * g.size.0 as f32 / g.size.1 as f32 }
+fn g_width(g: &Gfx) -> f32 { 720. * g.size.0 as f32 / g.tall() }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.0 (January 1, 2027)
+- Delete Loaded Games: clears games off a USB drive once their .iso files are on this PC. Saves and games that were not loaded yet stay on it.
+- Installs that the 360 did not finish can be deleted in Crossbar too.
+- All menus fit narrow windows.
+
 ## 1.7.1 (January 1, 2027)
 - Desktop shortcuts also work while Crossbar is already open. A game that is running is not closed.
 

@@ -122,7 +122,10 @@ impl Gfx {
         let tex = Some(Tex { bind, w: im.w as f32, h: im.h as f32 });
         if let Some(i) = self.free.pop() { self.tex[i] = tex; i } else { self.tex.push(tex); self.tex.len() - 1 }
     }
+    /// Height of the menu in pixels. Windows narrower than 16:10 get bars above and below, because the menus need that much width.
+    pub fn tall(&self) -> f32 { (self.size.1 as f32).min(self.size.0 as f32 / 1.6) }
     fn draw(&mut self, view: &TextureView, g: &Globals, b: &Batch, sparks: bool) {
+        let (wide, tall) = (self.size.0 as f32, self.tall()); let top = ((self.size.1 as f32 - tall) / 2.).floor();
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(g));
         if b.quads.len() > self.quad_room { self.quad_room = b.quads.len() * 2; self.quads = Self::quad_buf(&self.device, self.quad_room); }
         if !b.quads.is_empty() { self.queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(&b.quads)); }
@@ -130,7 +133,7 @@ impl Gfx {
         {
             let mut p = enc.begin_render_pass(&RenderPassDescriptor { color_attachments: &[Some(RenderPassColorAttachment { view: &self.msaa, depth_slice: None, resolve_target: Some(view),
                 ops: Operations { load: LoadOp::Clear(Color::BLACK), store: StoreOp::Discard } })], ..Default::default() });
-            p.set_bind_group(0, &self.gbind, &[]);
+            p.set_viewport(0., top, wide, tall, 0., 1.); p.set_bind_group(0, &self.gbind, &[]);
             p.set_pipeline(&self.bg); p.draw(0..3, 0..1);
             if g.view[3] > 0.003 {
                 p.set_pipeline(&self.wave); p.draw(0..150 * 26 * 6, 0..5);
@@ -140,7 +143,7 @@ impl Gfx {
         {
             let mut p = enc.begin_render_pass(&RenderPassDescriptor { color_attachments: &[Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None,
                 ops: Operations { load: LoadOp::Load, store: StoreOp::Store } })], ..Default::default() });
-            p.set_bind_group(0, &self.gbind, &[]); p.set_pipeline(&self.quad); p.set_vertex_buffer(0, self.quads.slice(..));
+            p.set_viewport(0., top, wide, tall, 0., 1.); p.set_bind_group(0, &self.gbind, &[]); p.set_pipeline(&self.quad); p.set_vertex_buffer(0, self.quads.slice(..));
             let mut i = 0;
             while i < b.tex.len() {
                 let mut e = i + 1; while e < b.tex.len() && b.tex[e] == b.tex[i] { e += 1; }

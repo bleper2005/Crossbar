@@ -47,6 +47,8 @@ There are no games here and no help with getting them. Use copies of discs you o
 
 Before Crossbar replaces or deletes a save, it puts a copy into `Save backups`. Every copy is read back and compared.
 
+To make room on the USB drive for the next discs, choose **Load Games from USB**, **Delete Loaded Games**. It only deletes games whose `.iso` file is on this PC, and never saves.
+
 After each game, Crossbar also keeps a copy of every save that changed, and the newest 8 of them stay. To get one back, press **Y** on the save, then **Restore a Backup**. You can turn this off in the settings.
 
 ## Updates

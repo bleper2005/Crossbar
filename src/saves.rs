@@ -18,7 +18,7 @@ pub struct Kept { pub path: PathBuf, pub title: String, pub sub: String }
 pub struct Usb { pub drives: Vec<Drive>, pub saves: Vec<UsbSave>, pub others: Vec<Other>, pub kept: Vec<Kept> }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Job { /** save, to this drive, delete it here */ ToUsb(Mine, Option<PathBuf>, bool), AllToUsb(Vec<Mine>, Option<PathBuf>), ToPc(UsbSave, bool), AllToPc(Vec<UsbSave>), /** as it is */ Keep(PathBuf), PutBack(PathBuf, Option<PathBuf>), DeleteUsb(PathBuf, bool), DeleteMine(Mine), Backup(Mine), Restore(Mine, PathBuf) }
+pub enum Job { /** save, to this drive, delete it here */ ToUsb(Mine, Option<PathBuf>, bool), AllToUsb(Vec<Mine>, Option<PathBuf>), ToPc(UsbSave, bool), AllToPc(Vec<UsbSave>), /** as it is */ Keep(PathBuf), PutBack(PathBuf, Option<PathBuf>), DeleteUsb(PathBuf, bool), DeleteMine(Mine), Backup(Mine), Restore(Mine, PathBuf), /** delete these installed games from USB */ ClearUsb(Vec<PathBuf>) }
 impl Job { /// The same for one certain drive.
     pub fn at(mut self, r: &Path) -> Self { if let Job::ToUsb(_, x, _) | Job::AllToUsb(_, x) | Job::PutBack(_, x) = &mut self { *x = Some(r.into()); } self } }
 /// A save on this PC.
@@ -32,9 +32,9 @@ fn failed<T>(s: impl Into<String>) -> Result<T, Trouble> { Err(Trouble::Failed(s
 
 /// Where things are on this PC.
 #[derive(Clone, Default)]
-pub struct Places { /** the folder of the emulator's profile, empty without one */ pub me: PathBuf, /** Crossbar's own folder */ pub home: PathBuf, /** instead of the real drives, for tests */ pub only: Vec<PathBuf> }
+pub struct Places { /** the folder of the emulator's profile, empty without one */ pub me: PathBuf, /** Crossbar's own folder */ pub home: PathBuf, /** instead of the real drives, for tests */ pub only: Vec<PathBuf>, /** x360iso.exe and the folder with the loaded games */ pub loader: (PathBuf, PathBuf) }
 impl Places {
-    pub fn new(lib: &Library, home: &Path, only: &[PathBuf]) -> Self { Self { me: lib.profile.ancestors().nth(3).filter(|_| !lib.profile.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_default(), home: home.into(), only: only.to_vec() } }
+    pub fn new(lib: &Library, home: &Path, only: &[PathBuf]) -> Self { Self { me: lib.profile.ancestors().nth(3).filter(|_| !lib.profile.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_default(), home: home.into(), only: only.to_vec(), loader: Default::default() } }
     fn who(&self) -> u64 { self.me.file_name().and_then(|n| u64::from_str_radix(&n.to_string_lossy(), 16).ok()).unwrap_or(0) }
     fn kept(&self) -> PathBuf { self.home.join("USB backups") }
     pub fn backups(&self) -> PathBuf { self.home.join("Save backups") }
@@ -175,6 +175,7 @@ pub fn run(at: &Places, j: &Job, yes: bool) -> Done {
         Job::PutBack(p, root) => { let d = one(&at.only, root.clone())?; let to = d.root.join(p.strip_prefix(at.kept()).map_err(|_| Trouble::Failed("This backup was moved.".into()))?); if same(p, &to) { return Ok(format!("This is already on {}", d.name)); }
             if to.exists() { if !yes { return Err(Trouble::Replace(time(&to), time(p), false)); } keep_other(at, &to)?; } fs::create_dir_all(to.parent().unwrap())?; let mut n = to.file_name().unwrap_or_default().to_os_string(); n.push(".new"); let tmp = to.with_file_name(n); let r = copy_all(p, &tmp).and_then(|_| swap(&tmp, &to)); let _ = remove(&tmp); r?; Ok(format!("Put back on {}", d.name)) }
         Job::DeleteUsb(p, big) => { let ours = p.is_dir(); if *big { let d = data_of(p); remove(&d)?; remove(p)?; } else if ours { let id = p.parent().map(|g| stem(g)).and_then(|n| u32::from_str_radix(n.get(..8)?, 16).ok()).unwrap_or(0); let game = p.parent().map(|g| stem(g)).and_then(|n| Some(n.get(8..)?.trim_start_matches([' ', '-']).to_string())).unwrap_or_default(); usb_gone(at, p, true, &game, id)?; } else { usb_gone(at, p, false, "", 0)?; } Ok("Deleted from the USB drive".into()) }
+        Job::ClearUsb(v) => crate::usb::find(&at.loader.0, &at.loader.1, &at.only).and_then(|now| crate::usb::clear(&now, v)).map_err(Trouble::Failed), // looks again first
         Job::DeleteMine(s) => { delete_mine(at, s)?; Ok("Deleted. A backup copy was kept.".into()) }
         Job::Backup(s) => Ok(if backup(at, &s.game, &s.path, &header_of(&s.path), s.id)? { "Backup copy made".into() } else { "There is already a backup copy of this version".into() }),
         Job::Restore(s, from) => { if same(from, &s.path) { return Ok("The save is already like this".into()); } let tmp = workplace(s.path.parent().and_then(|p| p.parent()).unwrap_or(&s.path)); let r = (|| -> Result<(), Trouble> { copy_all(from, &tmp)?; if s.path.exists() { backup(at, &s.game, &s.path, &header_of(&s.path), s.id)?; } swap(&tmp, &s.path)?; Ok(()) })(); let _ = remove(&tmp); r?; if beside(from).is_file() { let h = header_of(&s.path); fs::create_dir_all(h.parent().unwrap())?; copy_all(&beside(from), &h)?; } Ok("The backup copy is in use now".into()) }
@@ -193,7 +194,7 @@ mod tests {
     use super::*;
     struct Bench { dir: PathBuf, at: Places, stick: PathBuf }
     impl Drop for Bench { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.dir); } }
-    fn bench(n: &str) -> Bench { let dir = std::env::temp_dir().join(format!("crossbar-saves-{n}-{}", std::process::id())); let _ = fs::remove_dir_all(&dir); let (me, home, stick) = (dir.join("content/E03000001234ABCD"), dir.join("home"), dir.join("stick")); for d in [&me, &home, &stick] { fs::create_dir_all(d).unwrap(); } Bench { at: Places { me, home, only: vec![stick.clone()] }, dir, stick } }
+    fn bench(n: &str) -> Bench { let dir = std::env::temp_dir().join(format!("crossbar-saves-{n}-{}", std::process::id())); let _ = fs::remove_dir_all(&dir); let (me, home, stick) = (dir.join("content/E03000001234ABCD"), dir.join("home"), dir.join("stick")); for d in [&me, &home, &stick] { fs::create_dir_all(d).unwrap(); } Bench { at: Places { me, home, only: vec![stick.clone()], loader: Default::default() }, dir, stick } }
     fn save(b: &Bench, text: &[u8], when: u64) -> Mine { let p = b.at.me.join("41560817/00000001/savegame.svg"); fs::create_dir_all(&p).unwrap(); write(&p.join("savegame.svg"), text, Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(when))).unwrap(); let h = header_of(&p); fs::create_dir_all(h.parent().unwrap()).unwrap(); fs::write(h, stfs::header_for(&stfs::tests::package(&[("a", b"1")], 0x41560817, false), 1, "savegame.svg")).unwrap(); Mine { path: p, id: 0x41560817, game: "Game: One".into() } }
     fn text(m: &Mine) -> Vec<u8> { fs::read(m.path.join("savegame.svg")).unwrap() }
     fn console(b: &Bench, text: &[u8]) -> PathBuf { let p = b.stick.join("Content/EB18000000000001/41560817/00000001/savegame.svg"); fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(&p, stfs::tests::package(&[("savegame.svg", text)], 0x41560817, true)).unwrap(); p }

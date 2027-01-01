@@ -823,7 +823,7 @@ fn find(out: &Path, also: &[&str]) -> Res<()> {
                     }
                     for g in games {
                         let media = format!("{:08X}", g.media_id);
-                        let have = sums.iter().any(|s| s.media == media && s.file.starts_with(&g.file_stem()) && out.join(&s.file).exists());
+                        let have = sums.iter().any(|s| s.media == media && s.file.starts_with(&g.file_stem()) && fs::metadata(out.join(&s.file)).is_ok_and(|m| m.len() == s.size));
                         let size = fs::read_dir(data_dir(&g.header)).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum();
                         line("disc", &g.header, &g.file_stem(), size, if have { "have" } else if finished(&g) { "new" } else { "unfinished" });
                     }
