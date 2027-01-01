@@ -19,6 +19,8 @@ A console style menu for playing your own Xbox 360 games on a Windows PC. You co
 
 ![Four of the nine styles](docs/styles.jpg)
 
+**Questions, problems and ideas:** [join the Discord server](https://discord.gg/CGwVmkdeP6). It is only for games you dumped yourself, so no piracy talk there.
+
 ## Start
 
 1. Download `Crossbar-….zip` and unpack the folder where you want it, for example `D:\Crossbar`. Not into `Program Files`.
@@ -45,7 +47,7 @@ Before Crossbar replaces or deletes a save, it puts a copy into `Save backups`. 
 
 Crossbar looks for a new release on this page when it starts. It checks the SHA-256 of every file and puts it in at the next start. The old version stays next to it as `.old`. Nothing about you or your games is sent.
 
-`games.json` has the settings for single games. If a game has problems, [open an issue](https://github.com/bleper2005/Crossbar/issues) with the name of the game, your graphics card and what you see.
+`games.json` has the settings for single games. If a game has problems, [report it on Discord](https://discord.gg/CGwVmkdeP6) with the name of the game, your graphics card and what you see.
 
 ## The engine
 
