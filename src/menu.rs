@@ -1,6 +1,6 @@
 //! The crossbar: what is in it, how it moves and how it is drawn.
 //! Sizes and speeds were measured from a 1280x720 recording of a PS3 (unit = 1 of 720 lines).
-use crate::{saves::{self, Job, Trouble}, config::Config, gfx::*, tune::{self, OPTS}, library::{Game, Library}, text::{Art, PAD}};
+use crate::{saves::{self, Job, Trouble}, config::Config, gfx::*, pics, tune::{self, OPTS}, library::{Game, Library}, text::{Art, PAD}};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
 #[path = "dash.rs"] mod dash; use dash::DASHES;
 #[path = "guide.rs"] mod guide; pub use guide::Shot; use guide::Guide;
@@ -12,7 +12,7 @@ pub enum Snd { Move, Enter, Back, Panel, No, Start, Launch, /** another tab, cha
 #[derive(Clone, Copy, PartialEq)]
 pub enum Set { Dash, Colour, Daylight, Sparkles, Music, Sounds, Cheats, Clock, Intro, Window, Updates }
 #[derive(Clone, PartialEq)]
-pub enum Act { None, /** look into a folder; empty = all drives */ Browse(PathBuf), IsoMenu(PathBuf), CopyIso(PathBuf), AddIso(PathBuf), DropIso(PathBuf), UseFolder(PathBuf), DropFolder(PathBuf), OpenFolder, Update, Discord, /** copies or deletes saves; true = the question was answered */ Job(Box<Job>, bool), UsbSave(usize), UsbOther(usize), Kept(usize), Restores(usize, usize), /** asks first: what happens, the button, then this */ Sure(&'static str, &'static str, Box<Act>), Open, Play(usize), Setting(Set), GameInfo(usize), SaveInfo(usize, usize), TrophyInfo(usize, usize), XboxGame(usize), Profile, EditName, EditMotto, RenameGame(usize), /** the settings of a game; one of them; the choice for it */ Tune(usize), TuneOf(usize, usize), TuneTo(usize, usize, usize), TuneReset(usize), Report(usize), Picture(usize), Usb, Load(usize), Quit, Pick(Set, usize), /** only in the Guide */ Resume, Stay, Ask(Box<Act>), CheatsNow, Leave, Switch(usize), TurnOff }
+pub enum Act { None, /** look into a folder; empty = all drives */ Browse(PathBuf), IsoMenu(PathBuf), CopyIso(PathBuf), AddIso(PathBuf), DropIso(PathBuf), UseFolder(PathBuf), DropFolder(PathBuf), OpenFolder, Update, Discord, /** copies or deletes saves; true = the question was answered */ Job(Box<Job>, bool), UsbSave(usize), UsbOther(usize), Kept(usize), Restores(usize, usize), /** asks first: what happens, the button, then this */ Sure(&'static str, &'static str, Box<Act>), Open, Play(usize), Setting(Set), GameInfo(usize), SaveInfo(usize, usize), TrophyInfo(usize, usize), XboxGame(usize), Profile, EditName, EditMotto, RenameGame(usize), /** the settings of a game; one of them; the choice for it */ Tune(usize), TuneOf(usize, usize), TuneTo(usize, usize, usize), TuneReset(usize), Report(usize), /** the pictures taken in a game; what to do with the one that is shown */ Pics(usize), PicUse(bool), PicFile, PicDelete, /** the disc's artwork again */ ArtBack(usize), Snap, Picture(usize), Usb, Load(usize), Quit, Pick(Set, usize), /** only in the Guide */ Resume, Stay, Ask(Box<Act>), CheatsNow, Leave, Switch(usize), TurnOff }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pic { Icon(&'static str), Cover(usize), Tile(usize), Me, /** the picture of an earned achievement: game, number */ Badge(usize, usize), /** the same for a game that is only in the Xbox profile */ Online(usize) }
 #[derive(Clone)]
@@ -25,11 +25,14 @@ struct List { items: Vec<Item>, sel: usize, pos: f32 }
 struct Cat { name: &'static str, icon: &'static str, list: List }
 struct Panel { title: String, pos: f32, rows: Vec<(String, Act)>, sel: usize, now: Option<usize>, a: f32, open: bool, before: usize }
 struct Info { pic: Pic, rows: Vec<(String, String)>, text: String, a: f32, open: bool }
+/// The pictures of one game, one at a time over the whole screen.
+#[derive(Default)]
+struct View { iso: PathBuf, name: String, files: Vec<(PathBuf, u64)>, at: usize, tex: Option<(TexId, f32)>, a: f32, open: bool }
 #[derive(Clone, Copy, PartialEq)]
 enum Phase { Intro, Menu, Leaving, Gone, Returning }
 
 /// What the main program has to do after input or time passed.
-pub enum Do { Play(usize), Browse(PathBuf), OpenFolder, Update, Discord, Report(usize), Job(Job, bool), Rename(String), Picture(usize), UsbFind, UsbLoad(Vec<Found>), UsbCancel, Quit, Saved, /** back into the game, and open the cheat menu there */ Resume(bool), /** end the game, then perhaps start this one */ Leave(Option<usize>), TurnOff }
+pub enum Do { Play(usize), Browse(PathBuf), OpenFolder, Update, Discord, Report(usize), /** load this picture for the viewer */ Look(PathBuf), /** use a picture as cover (false) or background (true) of a game, or none = the disc's */ Art(PathBuf, Option<(PathBuf, bool)>), ShowFile(PathBuf), DeletePic(PathBuf), /** save the picture of the running game */ Snap, Job(Job, bool), Rename(String), Picture(usize), UsbFind, UsbLoad(Vec<Found>), UsbCancel, Quit, Saved, /** back into the game, and open the cheat menu there */ Resume(bool), /** end the game, then perhaps start this one */ Leave(Option<usize>), TurnOff }
 
 /// A game on a USB drive.
 #[derive(Clone)]
@@ -52,7 +55,7 @@ pub struct Menu {
     pub sounds: Vec<Snd>, pub cfg: Config, pub pad: &'static str, colour: [f32; 3], light: f32, leaving: usize, list_a: f32, typing: Typing, pub me: Option<TexId>, pub tiles: Vec<(String, TexId)>, pub playing: bool, found: Vec<Found>, pub usb: saves::Usb, /** saves are being copied */ pub moving: bool, walk: Vec<(PathBuf, Vec<Entry>)>, slow: Option<f32>, pub fixes: crate::update::Games, /** a game that stopped by itself, until the menu tells it */ pub broke: Option<PathBuf>, looking: bool, pub loading: Option<Loading>, page: bool, page_a: f32, sure: bool, pub note: String, note_a: f32, note_t: f32,
     /// the menu that is shown now, and the change to another one
     pub dash: usize, sw: Option<f32>, inside: bool, page_in: f32, dialog: f32, tile_a: f32, tile_at: (usize, usize), badges: RefCell<HashMap<(u32, String), TexId>>, disk: RefCell<HashMap<&'static str, Option<(u64, u64)>>>, disk_t: f32,
-    pub guide: Guide,
+    pub guide: Guide, view: View, /** textures nobody shows any more */ pub trash: Vec<TexId>,
 }
 
 /// The name of a menu style.
@@ -70,6 +73,9 @@ pub struct Now { pub month: u32, pub day: u32, pub hour: u32, pub minute: u32 }
 pub fn now() -> Now { let t = unsafe { let mut t = std::mem::zeroed(); windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t); t }; Now { month: t.wMonth as u32, day: t.wDay as u32, hour: t.wHour as u32, minute: t.wMinute as u32 } }
 fn clock(h: u32, m: u32, c24: bool) -> String { if c24 { format!("{h}:{m:02}") } else { format!("{}:{m:02} {}", (h + 11) % 12 + 1, if h < 12 { "AM" } else { "PM" }) } }
 fn earned(unix: u64, c24: bool, day: bool) -> String { let d = date(unix, c24); if unix == 0 { "Yes, the date is not public".into() } else if day { d.split("  ").next().unwrap_or("").to_string() } else { d } }
+/// Day and time for a file name, in the right order when sorted.
+pub fn stamp() -> String { let t = unsafe { let mut t = std::mem::zeroed(); windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t); t }; format!("{}-{:02}-{:02} {:02}.{:02}.{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond) }
+fn v_empty(v: &View) -> bool { v.files.is_empty() }
 /// Local date and time of a moment.
 pub fn date(unix: u64, c24: bool) -> String {
     if unix == 0 { return "Never".into(); }
@@ -86,7 +92,7 @@ impl Menu {
         let intro = cfg.intro; let dash = cfg.dash.min(DASHES.len() - 1); let cat = Self::home(dash);
         let mut m = Self { cats: vec![], cat, cat_pos: cat as f32, stack: vec![], old: None, depth: 0., panel: Panel { title: String::new(), pos: 0., rows: vec![], sel: 0, now: None, a: 0., open: false, before: 0 },
             info: Info { pic: Pic::Icon("disc"), rows: vec![], text: String::new(), a: 0., open: false }, phase: if intro { Phase::Intro } else { Phase::Menu }, clock: if intro { 0. } else { 9. }, time: 40., lib, covers: vec![], art_now: None, art_a: 0., still: 0.,
-            sounds: if intro { vec![Snd::Start] } else { vec![] }, cfg, pad: "xbox", colour: [0.; 3], light: 1., leaving: 0, list_a: 1., typing: Typing { title: "", text: String::new(), max: 15, row: 1, col: 0, shift: true, name: true, game: None, error: String::new(), a: 0., open: false }, me: None, tiles: vec![], playing: false, found: vec![], usb: saves::Usb::default(), moving: false, walk: vec![], slow: None, fixes: Default::default(), broke: None, looking: false, loading: None, page: false, page_a: 0., sure: false, note: String::new(), note_a: 0., note_t: 0., dash, sw: None, inside: false, page_in: 1., dialog: 0., tile_a: 1., tile_at: (0, 0), badges: Default::default(), disk: Default::default(), disk_t: 0., guide: Guide::default() };
+            sounds: if intro { vec![Snd::Start] } else { vec![] }, cfg, pad: "xbox", colour: [0.; 3], light: 1., leaving: 0, list_a: 1., typing: Typing { title: "", text: String::new(), max: 15, row: 1, col: 0, shift: true, name: true, game: None, error: String::new(), a: 0., open: false }, me: None, tiles: vec![], playing: false, found: vec![], usb: saves::Usb::default(), moving: false, walk: vec![], slow: None, fixes: Default::default(), broke: None, looking: false, loading: None, page: false, page_a: 0., sure: false, note: String::new(), note_a: 0., note_t: 0., dash, sw: None, inside: false, page_in: 1., dialog: 0., tile_a: 1., tile_at: (0, 0), badges: Default::default(), disk: Default::default(), disk_t: 0., guide: Guide::default(), view: View::default(), trash: vec![] };
         m.names(); m.build(); m.colour = m.target_colour().0; m.light = m.target_colour().1; m
     }
     /// Where a menu starts: at the games.
@@ -178,7 +184,7 @@ impl Menu {
             s("music", "Menu Music", vol(if self.dash > 0 { self.cfg.music360 } else { self.cfg.music }), Set::Music), s("speaker", "Menu Sounds", vol(self.cfg.sounds), Set::Sounds), 
             s("cheat", "Cheat Menu in Games", if self.cfg.cheat_menu { "On (Back + D-pad up)".into() } else { "Off".into() }, Set::Cheats), s("clock", "Clock", if c24 { "24 hours" } else { "12 hours" }.into(), Set::Clock), s("play", "Opening Animation", on(self.cfg.intro), Set::Intro), s("window", "Screen", if self.cfg.window { "Window" } else { "Full Screen" }.into(), Set::Window), s("update", "Automatic Updates", on(self.cfg.updates), Set::Updates), Item::new(Pic::Icon("info"), "Check for Updates", format!("Version {}", env!("CARGO_PKG_VERSION")), Act::Update).id("check"), Item::new(Pic::Icon("words"), "Discord Server", "For questions, problems and ideas", Act::Discord).id("discord")];
         let mut games: Vec<Item> = g.iter().enumerate().map(|(i, x)| { let mut it = Item::new(Pic::Cover(i), x.name.clone(), if x.played == 0 { "Not played yet".into() } else { format!("Last played {}", date(x.played, c24)) }, Act::Play(i)).id(x.file());
-            it.options = vec![("Start".into(), Act::Play(i)), ("Game Settings".into(), Act::Tune(i)), ("Rename".into(), Act::RenameGame(i)), ("Information".into(), Act::GameInfo(i)), ("Problem Report".into(), Act::Report(i))]; if self.cfg.isos.contains(&x.iso) { it.options.push(("Remove from Crossbar".into(), Act::Sure("It leaves the menu. The file is not deleted.", "Remove It", Box::new(Act::DropIso(x.iso.clone()))))); } it }).collect();
+            it.options = vec![("Start".into(), Act::Play(i)), ("Game Settings".into(), Act::Tune(i)), ("Rename".into(), Act::RenameGame(i)), ("Information".into(), Act::GameInfo(i)), ("Pictures".into(), Act::Pics(i)), ("Problem Report".into(), Act::Report(i))]; if [false, true].iter().any(|b| pics::own(&self.cfg.home, &x.iso, *b).is_some()) { it.options.push(("Original Artwork".into(), Act::ArtBack(i))); } if self.cfg.isos.contains(&x.iso) { it.options.push(("Remove from Crossbar".into(), Act::Sure("It leaves the menu. The file is not deleted.", "Remove It", Box::new(Act::DropIso(x.iso.clone()))))); } it }).collect();
         if games.is_empty() { let mut i = Item::new(Pic::Icon("disc"), "No games yet", "Press here to add your own .iso files", Act::Browse(PathBuf::new())).id("none"); i.kids = self.walk_items(0); games.push(i); }
         else { let mut i = Item::new(Pic::Icon("folder"), "Add Your Own Games", "From your .iso files", Act::Browse(PathBuf::new())).id("add"); i.kids = self.walk_items(0); games.push(i); }
         let u = self.usb_item();
@@ -260,6 +266,7 @@ impl Menu {
             if self.panel.sel != old { self.sounds.push(Snd::Move); if let Act::Pick(s, v) = self.panel.rows[self.panel.sel].1 { self.apply(s, v); } } // choices can be seen and heard at once
             return None;
         }
+        if self.view.open { return self.press_view(k, held); }
         if self.dash > 0 { return self.press_x(k, held); }
         match k {
             Key::TabLeft | Key::TabRight => { let to = if k == Key::TabLeft { self.cat.saturating_sub(1) } else { (self.cat + 1).min(self.cats.len() - 1) };
@@ -303,6 +310,23 @@ impl Menu {
             _ => return None,
         }
         self.sounds.push(Snd::Move); None
+    }
+    fn press_view(&mut self, k: Key, held: bool) -> Option<Do> {
+        let n = self.view.files.len(); let to = match k { Key::Left | Key::Up | Key::TabLeft if self.view.at > 0 => self.view.at - 1, Key::Right | Key::Down | Key::TabRight if self.view.at + 1 < n => self.view.at + 1, _ => self.view.at };
+        if to != self.view.at { self.view.at = to; self.sounds.push(Snd::Move); return self.viewed(); }
+        match k { Key::Back if !held => { self.view.open = false; self.sounds.push(Snd::Back); }
+            Key::Options if !held => self.choose("Picture", vec![("Use as Cover".into(), Act::PicUse(false)), ("Use as Background".into(), Act::PicUse(true)), ("Show the File".into(), Act::PicFile), ("Delete".into(), Act::Sure("The picture is deleted for good.", "Delete It", Box::new(Act::PicDelete)))]), _ => {} } None
+    }
+    /// Asks for the picture that should be seen now.
+    pub fn viewed(&self) -> Option<Do> { self.view.files.get(self.view.at).filter(|_| self.view.open).map(|f| Do::Look(f.0.clone())) }
+    /// A picture was loaded. Late ones that are not wanted any more go away.
+    pub fn look(&mut self, p: &PathBuf, t: Option<(TexId, f32)>) { if self.view.files.get(self.view.at).is_some_and(|f| f.0 == *p) { if let Some(o) = std::mem::replace(&mut self.view.tex, t) { self.trash.push(o.0); } } else if let Some(t) = t { self.trash.push(t.0); } }
+    fn draw_view(&self, g: &mut Gfx, art: &mut Art, b: &mut Batch, w: f32, m: f32) {
+        let v = &self.view; let a = ease(v.a) * m; if a < 0.004 { return; } let font = std::mem::replace(&mut art.font, 0); b.add(WHITE, [0., 0., w, 720.], Look::color([0., 0., 0., a]));
+        if let Some((t, shape)) = v.tex { let (mw, mh) = (w, 660.); let (pw, ph) = if shape > mw / mh { (mw, mw / shape) } else { (mh * shape, mh) }; b.add(t, [(w - pw) / 2., (mh - ph) / 2., pw, ph], Look::alpha(a)); }
+        if let Some(f) = v.files.get(v.at) { let n = Self::words(g, art, b, &v.name, 60., 690., 17., a, 0.); Self::words(g, art, b, &format!("{}     {} of {}", date(f.1, self.cfg.clock24), v.at + 1, v.files.len()), 60. + n + 24., 690., 14., a * 0.7, 0.); }
+        let ps = self.pad == "ps"; let mut x = w - 60.; for (i, t) in [(if ps { "btnCircle" } else { "btnB" }, "Back"), (if ps { "btnTriangle" } else { "btnY" }, "Options")] { let tw = art.width(t, 15.); x -= tw; Self::words(g, art, b, t, x, 690., 15., a, 0.); x -= 27.; let ic = art.icon(g, i); b.add(ic, [x, 680., 20., 20.], Look::alpha(a)); x -= 26.; }
+        art.font = font;
     }
     /// The list of settings of a game.
     fn tune(&mut self, i: usize, sel: usize) {
@@ -354,6 +378,13 @@ impl Menu {
             Act::TuneOf(i, k) => { let o = &OPTS[k]; let v = tune::at(self.cfg.tuned.get(&self.lib.games[i].file()), o); let rows = o.values.iter().enumerate().map(|(n, x)| (x.1.to_string(), Act::TuneTo(i, k, n))).collect(); self.say(o.says); self.panel = Panel { title: o.name.into(), pos: v as f32, rows, sel: v, now: Some(v), a: self.panel.a, open: true, before: v }; self.sounds.push(Snd::Panel); }
             Act::TuneTo(i, k, v) => { let f = self.lib.games[i].file(); let s = self.cfg.tuned.entry(f.clone()).or_default(); tune::put(s, &OPTS[k], v); if s.is_empty() { self.cfg.tuned.remove(&f); } self.say("Used from the next start of this game"); self.tune(i, k); return Some(Do::Saved); }
             Act::TuneReset(i) => { self.cfg.tuned.remove(&self.lib.games[i].file()); self.say("This game has its normal settings again"); self.tune(i, 0); return Some(Do::Saved); }
+            Act::Pics(i) => { let g = &self.lib.games[i]; let (iso, name) = (g.iso.clone(), g.name.clone()); let files = pics::list(&self.cfg.home, &iso); if files.is_empty() { self.show(Pic::Icon("camera"), vec![("Pictures", "None yet".into())], "Press the Xbox button while you play this game, then Take a Picture. On a keyboard it is the Home key. You can also put your own cover into the folder Covers, with the name of the game file.".into()); return None; }
+                if let Some(t) = self.view.tex.take() { self.trash.push(t.0); } let p = files[0].0.clone(); self.view = View { iso, name, files, open: true, ..Default::default() }; self.sounds.push(Snd::Page); return Some(Do::Look(p)); }
+            Act::PicUse(back) => { let v = &self.view; let Some(f) = v.files.get(v.at) else { return None }; self.sounds.push(Snd::Enter); return Some(Do::Art(v.iso.clone(), Some((f.0.clone(), back)))); }
+            Act::PicFile => { let f = self.view.files.get(self.view.at)?.0.clone(); self.sounds.push(Snd::Enter); return Some(Do::ShowFile(f)); }
+            Act::PicDelete => { let v = &mut self.view; if v.at >= v.files.len() { return None; } let f = v.files.remove(v.at).0; self.sounds.push(Snd::Back); self.say("The picture was deleted"); if v_empty(&self.view) { self.view.open = false; } else { self.view.at = self.view.at.min(self.view.files.len() - 1); } return Some(Do::DeletePic(f)); }
+            Act::Snap => {} // only in the Guide
+            Act::ArtBack(i) => { self.sounds.push(Snd::Enter); return Some(Do::Art(self.lib.games[i].iso.clone(), None)); }
             Act::Report(i) => { self.sounds.push(Snd::Enter); return Some(Do::Report(i)); }
             Act::EditMotto => { let t = self.cfg.motto.clone(); self.edit("Motto", t, 30, false); }
             Act::Picture(i) => { self.sounds.push(Snd::Enter); return Some(Do::Picture(i)); }
@@ -385,6 +416,7 @@ impl Menu {
         if let Some(t) = &mut self.slow { *t -= dt; if *t < 0. { self.slow = None; self.say("One moment…"); self.note_t = 60.; } } self.disk_t += dt; if self.disk_t > 20. { self.disk_t = 0.; self.disk.borrow_mut().clear(); }
         let c = self.cat; { let l = &mut self.cats[c].list; go(&mut l.pos, l.sel as f32, dt); } for l in &mut self.stack { go(&mut l.pos, l.sel as f32, dt); }
         if (self.depth - self.stack.len() as f32).abs() < 0.01 { self.old = None; }
+        go(&mut self.view.a, self.view.open as u8 as f32, dt); if !self.view.open && self.view.a < 0.004 { if let Some(t) = self.view.tex.take() { self.trash.push(t.0); } }
         go(&mut self.panel.a, self.panel.open as u8 as f32, dt); go(&mut self.info.a, self.info.open as u8 as f32, dt); go(&mut self.typing.a, self.typing.open as u8 as f32, dt); go(&mut self.page_a, (self.page && self.loading.is_some()) as u8 as f32, dt);
         let (tc, tl) = self.target_colour(); let k = 1. - (-5. * dt).exp(); for i in 0..3 { self.colour[i] += (tc[i] - self.colour[i]) * k; } self.light += (tl - self.light) * k;
         // the game's own background appears after resting on it for a moment
@@ -479,6 +511,7 @@ impl Menu {
             if !self.item().options.is_empty() { let a = menu * (1. - pan) * 0.9; let x = w - 190.; b.add(WHITE, [x, 635., 108., 27.], Look { c0: [0.45, 0.46, 0.5, 0.34 * a], c1: [0.1, 0.1, 0.12, 0.42 * a], radius: 3., down: true, ..Look::alpha(1.) });
                 let t = art.icon(g, if self.pad == "ps" { "btnTriangle" } else { "btnY" }); b.add(t, [x + 10., 640., 17., 17.], Look::alpha(a)); Self::words(g, art, b, "Options", x + 36., 648.5, 14., a, 0.); }
         }
+        self.draw_view(g, art, b, w, if self.phase == Phase::Menu { 1. } else { 0. });
         // side panel: grey glass that fades out to the right
         let p = self.panel.a * menu;
         if p > 0.004 {

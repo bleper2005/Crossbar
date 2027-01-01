@@ -1,13 +1,13 @@
 //! Crossbar: a console style menu for Xbox 360 games in Xenia.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod config; mod gfx; mod icons; mod library; mod menu; mod profile; mod report; mod saves; mod sound; mod stfs; mod text; mod tune; mod update; mod usb;
+mod config; mod gfx; mod icons; mod library; mod menu; mod pics; mod profile; mod report; mod saves; mod sound; mod stfs; mod text; mod tune; mod update; mod usb;
 use config::Config; use gfx::{Batch, Gfx, Image, WHITE}; use library::Library; use menu::{Do, Key, Menu};
 use std::{path::{Path, PathBuf}, process::Child, sync::{mpsc, Arc}, time::{Duration, Instant}};
 use winit::{application::ApplicationHandler, event::{ElementState, WindowEvent}, event_loop::{ActiveEventLoop, ControlFlow, EventLoop}, keyboard::{Key as K, NamedKey}, window::{Fullscreen, Window, WindowId}};
 use windows_sys::Win32::{Foundation::*, UI::{Input::{KeyboardAndMouse::{GetAsyncKeyState, SetFocus, VK_HOME}, XboxController::*}, WindowsAndMessaging::*}};
 
 type Art = (PathBuf, Option<Image>, Option<Image>);
-enum News { Library(Library), Art(Art), Tiles(Vec<(String, Image)>), /** games and saves on USB; true = only to keep the list current */ Usb(Result<Vec<menu::Found>, String>, saves::Usb, bool), Folder(PathBuf, Vec<menu::Entry>), Saves(saves::Job, Result<String, saves::Trouble>), /** true = asked for in the menu */ Update(std::io::Result<update::Found>, bool) }
+enum News { Library(Library), Art(Art), /** a picture for the viewer */ Look(PathBuf, Option<Image>), /** the picture of the game was saved */ Snapped(std::io::Result<PathBuf>), Tiles(Vec<(String, Image)>), /** games and saves on USB; true = only to keep the list current */ Usb(Result<Vec<menu::Found>, String>, saves::Usb, bool), Folder(PathBuf, Vec<menu::Entry>), Saves(saves::Job, Result<String, saves::Trouble>), /** true = asked for in the menu */ Update(std::io::Result<update::Found>, bool) }
 
 /// The user's own pictures and the ones that come with Crossbar.
 fn tiles(folder: &Path) -> Vec<(String, Image)> {
@@ -16,11 +16,11 @@ fn tiles(folder: &Path) -> Vec<(String, Image)> {
     v.extend((0..profile::OWN.len()).map(|i| (profile::OWN[i].0.to_string(), profile::own(i)))); v
 }
 fn load_library(cfg: &Config, tx: mpsc::Sender<News>, pictures: PathBuf) {
-    let (f, x, c, art) = (cfg.sources(), cfg.data(), cfg.file.clone(), true);
+    let (f, x, c, art, home) = (cfg.sources(), cfg.data(), cfg.file.clone(), true, cfg.home.clone());
     std::thread::spawn(move || {
         let lib = library::scan(&f, &x, &c); let isos: Vec<_> = lib.games.iter().map(|g| g.iso.clone()).collect(); let _ = tx.send(News::Library(lib));
         if tx.send(News::Tiles(tiles(&pictures))).is_err() { return; }
-        if art { for iso in isos { let (c, b) = library::artwork(&iso); if tx.send(News::Art((iso, c, b))).is_err() { return; } } }
+        if art { for iso in isos { let (c, b) = pics::artwork(&home, &iso); if tx.send(News::Art((iso, c, b))).is_err() { return; } } }
     });
 }
 /// The disc's own art, by file, so a new game can't mix them up.
@@ -31,6 +31,8 @@ impl Covers {
         if self.0.iter().any(|c| c.0 == a.0) { return; } let Some(c) = a.1 else { return };
         self.1.push((a.0.clone(), profile::square(&c, 256))); let c = g.load(&c, true); let b = a.2.map_or(WHITE, |b| g.load(&b, false)); self.0.push((a.0, c, b));
     }
+    /// Forgets the artwork of one game, so it can be loaded again.
+    fn forget(&mut self, g: &mut Gfx, m: &mut Menu, iso: &Path) { self.1.retain(|c| c.0 != iso); let mut old = vec![]; self.0.retain(|c| { let k = c.0 != iso; if !k { old.extend([c.1, c.2]); } k }); self.put(m); for t in old { g.drop_tex(t); } }
     fn put(&self, m: &mut Menu) { m.covers = m.lib.games.iter().map(|g| self.0.iter().find(|c| c.0 == g.iso).map(|c| (c.1, c.2))).collect(); }
 }
 
@@ -86,6 +88,8 @@ fn start_game(cfg: &Config, iso: &Path, dir: &Path, host: usize, better: &[Strin
 }
 /// The whole screen the window is on, or a window.
 fn whole(window: bool) -> Option<Fullscreen> { (!window).then_some(Fullscreen::Borderless(None)) }
+/// Opens the folder of a file in Windows, with the file selected.
+fn show_file(p: &Path) -> bool { use std::os::windows::process::CommandExt; std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn().is_ok() }
 /// A text file about one game for the Discord server.
 fn make_report(m: &Menu, i: usize, dir: &Path, graphics: String, ended: String) -> std::io::Result<PathBuf> {
     let g = &m.lib.games[i]; let var = |n: &str| std::env::var(n).unwrap_or_default(); let mut lines = vec![("Crossbar", VERSION.to_string()), ("Graphics", graphics)]; lines.extend(report::pc()); let own = m.cfg.names.get(&g.file()).map(|_| g.disc_name.clone()).unwrap_or(g.name.clone());
@@ -146,7 +150,7 @@ const HOLD: u32 = WM_APP + 0x50; const CHEATS: u32 = WM_APP + 0x51;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 struct App {
     dir: PathBuf, /** updates come from here instead of GitHub, for tests */ from: String, cfg: Config, win: Option<Arc<Window>>, gfx: Option<Gfx>, art: text::Art, batch: Batch, menu: Option<Menu>, covers: Covers, sound: sound::Sound, silent: bool, hidden: bool,
-    rx: mpsc::Receiver<News>, tx: mpsc::Sender<News>, last: Instant, /** which game ended last, and how */ ended: Option<(PathBuf, String)>, pads: Option<gilrs::Gilrs>, held: Option<(Key, Instant)>, stick: Option<Key>, focus: bool,
+    rx: mpsc::Receiver<News>, tx: mpsc::Sender<News>, last: Instant, /** which game ended last, and how */ ended: Option<(PathBuf, String)>, /** the game's picture behind the open Guide */ snap: Option<Image>, pads: Option<gilrs::Gilrs>, held: Option<(Key, Instant)>, stick: Option<Key>, focus: bool,
     game: Option<(Child, usize, Instant)>, want: Option<(usize, Instant)>, combo: Option<Instant>, isos: Vec<PathBuf>, look: Instant, end: Option<Instant>, frames: u32, stop_after: Option<Instant>, cursor: Instant, quit_after: Option<f32>, press: Option<Instant>, tiles: Tiles, part: Option<usize>, closing: bool, first: u32, job: Option<usb::Job>, start: Instant, told: u64, keys: Vec<(f32, Key)>,
     /// the Xbox button, and the way back into the game: (with the cheat menu, since)
     button: Option<Arc<Button>>, back: Option<(bool, Instant)>, /** pictures drawn since the Guide opened; then the game can be hidden */ over: Option<(u32, Instant)>, loud: Instant, seen: Instant, next: Option<usize>, leave: Option<Instant>,
@@ -160,8 +164,14 @@ impl App {
             Some(Do::OpenFolder) => { let p = m.cfg.folder(0); let _ = std::fs::create_dir_all(&p); if !self.hidden { if let Err(e) = std::process::Command::new("explorer.exe").arg(&p).spawn() { m.say(&format!("Windows could not open it: {e}")); } else if let Some(w) = &self.win { w.set_minimized(true); } } }
             Some(Do::Job(j, yes)) => { let (at, tx) = (places(m), self.tx.clone()); std::thread::spawn(move || { let r = saves::run(&at, &j, yes); let _ = tx.send(News::Saves(j, r)); }); }
             Some(Do::Update) => self.look_for_updates(0, true),
+            Some(Do::Look(p)) => { let tx = self.tx.clone(); std::thread::spawn(move || { let i = profile::load(&p); let _ = tx.send(News::Look(p, i)); }); }
+            Some(Do::DeletePic(p)) => { let gone = std::fs::remove_file(&p); if let Err(e) = gone { m.say(&format!("The picture could not be deleted: {e}")); } if let Some(Do::Look(p)) = m.viewed() { let tx = self.tx.clone(); std::thread::spawn(move || { let i = profile::load(&p); let _ = tx.send(News::Look(p, i)); }); } }
+            Some(Do::ShowFile(p)) => if !self.hidden { show_file(&p); if let Some(w) = &self.win { w.set_minimized(true); } }
+            Some(Do::Art(iso, from)) => { let home = m.cfg.home.clone(); let r = match &from { Some((p, back)) => pics::choose(&home, &iso, p, *back), None => pics::reset(&home, &iso, None) };
+                match r { Ok(()) => { m.say(match &from { Some((_, false)) => "This is the cover now", Some(_) => "This is the background now", None => "The artwork of the disc is back" }); if let Some(g) = &mut self.gfx { self.covers.forget(g, m, &iso); } m.refresh(); let tx = self.tx.clone(); std::thread::spawn(move || { let (c, b) = pics::artwork(&home, &iso); let _ = tx.send(News::Art((iso, c, b))); }); } Err(e) => m.say(&format!("That did not work: {e}")) } }
+            Some(Do::Snap) => if let (Some(i), Some((_, n, _))) = (self.snap.take(), &self.game) { let (tx, home, iso) = (self.tx.clone(), m.cfg.home.clone(), m.lib.games[*n].iso.clone()); m.snapped(); std::thread::spawn(move || { let _ = tx.send(News::Snapped(pics::save(&home, &iso, &i))); }); } else { m.sounds.push(menu::Snd::No); }
             Some(Do::Report(i)) => { let r = make_report(m, i, &self.dir, self.gfx.as_ref().map(|g| g.adapter.clone()).unwrap_or_default(), self.ended.as_ref().filter(|e| e.0 == m.lib.games[i].iso).map(|e| e.1.clone()).unwrap_or_default());
-                match r { Ok(p) => { m.say("Saved. Post the file on the Discord server, under Help."); m.hold_note(); if !self.hidden { use std::os::windows::process::CommandExt; if std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn().is_ok() { if let Some(w) = &self.win { w.set_minimized(true); } } } println!("report: {}", p.display()); } Err(e) => m.say(&format!("The report could not be saved: {e}")) } }
+                match r { Ok(p) => { m.say("Saved. Post the file on the Discord server, under Help."); m.hold_note(); if !self.hidden { if show_file(&p) { if let Some(w) = &self.win { w.set_minimized(true); } } } println!("report: {}", p.display()); } Err(e) => m.say(&format!("The report could not be saved: {e}")) } }
             Some(Do::Discord) => if !self.hidden { if let Err(e) = std::process::Command::new("explorer.exe").arg("https://discord.gg/CGwVmkdeP6").spawn() { m.say(&format!("Windows could not open it: {e}")); } else if let Some(w) = &self.win { w.set_minimized(true); } }
             Some(Do::Quit) => self.end = Some(Instant::now()),
             Some(d @ (Do::Rename(_) | Do::Picture(_))) => if let Some(g) = &mut self.gfx { let t = change_profile(m, g, &self.tiles, &self.dir, d); m.say(&t); },
@@ -180,15 +190,16 @@ impl App {
     fn guide_open(&self) -> bool { self.menu.as_ref().is_some_and(|m| m.guide.open) }
     /// The Xbox button: over a game or over the menu.
     fn guide(&mut self) {
+        if self.hidden { println!("Xbox button: game shown {}, menu asleep {}, going back {}", self.part.is_some(), self.menu.as_ref().is_some_and(|m| m.asleep()), self.back.is_some()); }
         if !self.front() || self.end.is_some() || self.back.is_some() { return; }
         if !(self.part.is_some() && self.menu.as_ref().is_some_and(|m| m.asleep())) { if self.game.is_none() || self.guide_open() { self.key(Key::Guide, false); } return; }
         let host = self.hwnd(); let t = Instant::now(); let (Some(g), Some(m), Some(p), Some((_, i, _))) = (&mut self.gfx, &mut self.menu, self.part, &self.game) else { return };
-        unsafe { PostMessageW(p as HWND, HOLD, 1, 0); } let shot = picture_of(host, g.size.0 as i32, g.size.1 as i32).map(|i| menu::Shot(g.load(&i, false))); let got = shot.is_some();
+        unsafe { PostMessageW(p as HWND, HOLD, 1, 0); } let mut keep = None; let shot = picture_of(host, g.size.0 as i32, g.size.1 as i32).map(|i| { let t = menu::Shot(g.load(&i, false)); keep = Some(i); t }); self.snap = keep; let got = shot.is_some();
         if let Some(o) = m.guide_over(*i, shot) { g.drop_tex(o); } self.sound.sleep(false); self.over = Some((0, Instant::now())); self.held = None; self.stick = None; self.last = Instant::now(); if !self.hidden { unsafe { SetFocus(host); } } println!("guide opened, game picture: {got}, {} ms", t.elapsed().as_millis());
     }
     /// Back into the game, once nothing is held that the game would notice.
     fn resume(&mut self) {
-        let (Some(g), Some(m)) = (&mut self.gfx, &mut self.menu) else { return }; if let (Some(t), None) = (m.guide.take_shot(), self.over) { g.drop_tex(t); }
+        let (Some(g), Some(m)) = (&mut self.gfx, &mut self.menu) else { return }; if let (Some(t), None) = (m.guide.take_shot(), self.over) { g.drop_tex(t); } for t in m.trash.drain(..) { g.drop_tex(t); } if m.guide.done() { self.snap = None; }
         let Some((cheats, t)) = self.back else { return }; let Some(p) = self.part else { self.back = None; return }; let held = self.button.as_ref().is_some_and(|b| b.down.load(std::sync::atomic::Ordering::Relaxed)) && t.elapsed().as_millis() < 1500;
         if !m.guide.done() || held { return; } self.back = None; self.over = None; self.held = None; self.loud = Instant::now(); let front = self.front(); let p = p as HWND; unsafe { ShowWindow(p, SW_SHOWNA); PostMessageW(p, HOLD, 0, 0); if cheats { PostMessageW(p, CHEATS, 0, 0); } if front && !self.hidden { SetFocus(p); } } println!("back in the game");
     }
@@ -211,7 +222,7 @@ impl App {
     fn news(&mut self) {
         while let Ok(n) = self.rx.try_recv() { let (Some(g), Some(m)) = (&mut self.gfx, &mut self.menu) else { return }; match n { News::Library(l) => { // the numbers of the games may change
             let now = |i: usize, m: &Menu| m.lib.games.get(i).map(|g| g.iso.clone()); let (a, b) = (self.game.as_ref().and_then(|g| now(g.1, m)), self.want.and_then(|w| now(w.0, m))); m.set_library(l); let find = |p: Option<PathBuf>, m: &Menu| p.and_then(|p| m.lib.games.iter().position(|g| g.iso == p));
-            if let (Some(i), Some(g)) = (find(a, m), &mut self.game) { g.1 = i; } if let (Some(i), Some(w)) = (find(b, m), &mut self.want) { w.0 = i; } } News::Art(a) => { self.covers.add(g, a); self.covers.put(m); self.tiles.put(g, m, &self.covers); } News::Usb(r, s, quiet) => m.usb_found(r, s, quiet), News::Folder(p, v) => m.walked(p, v),
+            if let (Some(i), Some(g)) = (find(a, m), &mut self.game) { g.1 = i; } if let (Some(i), Some(w)) = (find(b, m), &mut self.want) { w.0 = i; } } News::Art(a) => { self.covers.add(g, a); self.covers.put(m); self.tiles.put(g, m, &self.covers); } News::Look(p, i) => { let t = i.map(|i| (g.load(&i, true), i.w as f32 / i.h.max(1) as f32)); m.look(&p, t); } News::Snapped(r) => { match &r { Ok(p) => println!("picture saved: {}", p.display()), Err(e) => { println!("picture: {e}"); m.say(&format!("The picture could not be saved: {e}")); } } } News::Usb(r, s, quiet) => m.usb_found(r, s, quiet), News::Folder(p, v) => m.walked(p, v),
             News::Saves(j, r) => { let ok = r.is_ok(); println!("saves: {r:?}"); m.job_over(j, r); if ok { load_library(&m.cfg, self.tx.clone(), self.dir.join("Pictures")); if !m.usb.drives.is_empty() { look_usb(m, &self.dir, &self.tx, true); } } }
             News::Update(r, asked) => { println!("update: {}", match &r { Ok(update::Found::Same) => "nothing new".into(), Ok(update::Found::Games) => "game settings".into(), Ok(update::Found::Ready(v)) => format!("{v} is ready"), Err(e) => format!("{e}") }); m.fixes = update::games(&self.dir);
                 match r { Ok(update::Found::Ready(v)) => m.say(&format!("Crossbar {v} is ready. Close Crossbar and open it again to use it.")), Ok(update::Found::Games) => m.say("New settings for your games were added"), Ok(update::Found::Same) if asked => m.say("You have the newest version"), Err(_) if asked => m.say("Crossbar could not look for updates. Is the internet on?"), _ => {} } } News::Tiles(t) => { self.tiles.own = t; self.tiles.put(g, m, &self.covers); } } self.covers.put(m); }
@@ -322,14 +333,15 @@ fn save_rgba(i: &Image, p: &Path) { let mut e = png::Encoder::new(std::io::BufWr
 fn pictures(cfg: Config, settings: &Path, dir: &Path, size: (u32, u32), steps: &str, shot_of: Option<PathBuf>) {
     let mut g = Gfx::new(None, size).unwrap(); println!("{}", g.adapter); let lib = library::scan(&cfg.sources(), &cfg.data(), settings);
     for x in &lib.games { println!("{} | {:08X} | {} achievements, {} done | {} saves", x.name, x.id, x.achievements.len(), x.achievements.iter().filter(|a| a.done).count(), x.saves.len()); }
-    println!("gamertag found: {}", !lib.gamertag.is_empty() && lib.gamertag != "Player"); let mut c = Covers::default(); for x in &lib.games { let (a, b) = library::artwork(&x.iso); println!("art {:?} {:?}", a.as_ref().map(|a| (a.w, a.h)), b.as_ref().map(|a| (a.w, a.h))); c.add(&mut g, (x.iso.clone(), a, b)); }
+    println!("gamertag found: {}", !lib.gamertag.is_empty() && lib.gamertag != "Player"); let cfg_home = cfg.home.clone(); let mut c = Covers::default(); for x in &lib.games { let (a, b) = pics::artwork(&cfg_home, &x.iso); println!("art {:?} {:?}", a.as_ref().map(|a| (a.w, a.h)), b.as_ref().map(|a| (a.w, a.h))); c.add(&mut g, (x.iso.clone(), a, b)); }
     let mut m = Menu::new(cfg, lib); m.fixes = update::games(dir); c.put(&mut m); let mut ti = Tiles { own: tiles(&dir.join("Pictures")), all: vec![] }; ti.put(&mut g, &mut m, &c); let mut a = text::Art::new(1.); let mut b = Batch::default(); let step = |m: &mut Menu, s: f32| for _ in 0..(s * 60.).round() as u32 { m.tick(1. / 60.); };
     let mut shot = |m: &Menu, g: &mut Gfx, n: &str| { let gl = m.draw(g, &mut a, &mut b); let i = g.picture(&gl, &b, m.cfg.sparkles); save_png(&i, &dir.join(format!("{n}.png"))); };
     for s in steps.split_whitespace() {
         let k = match s { "u" => Key::Up, "d" => Key::Down, "l" => Key::Left, "r" => Key::Right, "a" => Key::Enter, "b" => Key::Back, "y" => Key::Options, "lt" => Key::TabLeft, "rt" => Key::TabRight, "x" => Key::Erase, "st" => Key::Done, "h" => Key::Guide, "g" => { m.game_over(); continue; }
             "p" => { m.playing = true; if !m.asleep() { println!("no game is running"); } let t = shot_of.as_ref().and_then(|p| profile::load(p)).map(|i| menu::Shot(g.load(&i, false))); m.guide_over(0, t); continue; }
             _ => { if let Some(t) = s.strip_prefix("z:") { let (seed, n) = t.split_once(':').unwrap(); random_keys(&mut m, &mut g, seed.parse().unwrap(), n.parse().unwrap()); } else if let Some(t) = s.strip_prefix('w') { step(&mut m, t.parse().unwrap()); } else if let Some(n) = s.strip_prefix("s:") { shot(&m, &mut g, n); } else if let Some(n) = s.strip_prefix("f:") { let (n, c) = n.split_once(':').unwrap(); for i in 0..c.parse::<u32>().unwrap() { m.tick(1. / 60.); shot(&m, &mut g, &format!("{n}{i:02}")); } } continue; } };
-        match m.press(k, false) { Some(Do::Play(i)) => println!("would start {}", m.lib.games[i].iso.display()), Some(Do::Browse(p)) => { let v = look_into(&p); println!("folder {}: {} entries", p.display(), v.len()); m.walked(p, v); } Some(Do::OpenFolder) => println!("would open the games folder"), Some(Do::Discord) => println!("would open the Discord server"), Some(Do::Report(i)) => { let p = make_report(&m, i, dir, g.adapter.clone(), String::new()); println!("report: {p:?}"); } Some(Do::Update) => m.say("You have the newest version"),
+        match m.press(k, false) { Some(Do::Play(i)) => println!("would start {}", m.lib.games[i].iso.display()), Some(Do::Browse(p)) => { let v = look_into(&p); println!("folder {}: {} entries", p.display(), v.len()); m.walked(p, v); } Some(Do::OpenFolder) => println!("would open the games folder"), Some(Do::Discord) => println!("would open the Discord server"), Some(Do::Look(p)) => { let i = profile::load(&p); let t = i.map(|i| (g.load(&i, true), i.w as f32 / i.h.max(1) as f32)); m.look(&p, t); } Some(Do::ShowFile(p)) => println!("would show {}", p.display()), Some(Do::DeletePic(p)) => println!("would delete {}", p.display()), Some(Do::Snap) => { println!("would save a picture"); m.snapped(); }
+            Some(Do::Art(iso, from)) => { let h = m.cfg.home.clone(); let r = match &from { Some((p, b)) => pics::choose(&h, &iso, p, *b), None => pics::reset(&h, &iso, None) }; println!("artwork: {r:?}"); c.forget(&mut g, &mut m, &iso); let (a, b) = pics::artwork(&h, &iso); c.add(&mut g, (iso, a, b)); c.put(&mut m); m.refresh(); } Some(Do::Report(i)) => { let p = make_report(&m, i, dir, g.adapter.clone(), String::new()); println!("report: {p:?}"); } Some(Do::Update) => m.say("You have the newest version"),
             Some(Do::Job(j, yes)) => { let r = saves::run(&places(&m), &j, yes); println!("saves: {r:?}"); let ok = r.is_ok(); m.job_over(j, r); if ok { let l = library::scan(&m.cfg.sources(), &m.cfg.data(), settings); m.set_library(l); let s = saves::scan(&places(&m), &m.lib.games); let v = usb::find(&loader(&m.cfg, dir), &m.cfg.folder(0), &m.cfg.usb_folders); m.usb_found(v, s, true); } }
             Some(d @ (Do::Rename(_) | Do::Picture(_))) => { let t = change_profile(&mut m, &mut g, &ti, dir, d); println!("{t}"); m.say(&t); } Some(Do::UsbFind) => { let v = usb::find(&loader(&m.cfg, dir), &m.cfg.folder(0), &m.cfg.usb_folders); println!("usb: {:?}", v.as_ref().map(|v| v.iter().map(|f| (f.name.clone(), f.size, f.have)).collect::<Vec<_>>())); let s = saves::scan(&places(&m), &m.lib.games); println!("saves on usb: {:?}", s.saves.iter().map(|s| (&s.game, &s.title, s.console)).collect::<Vec<_>>()); m.usb_found(v, s, false); }
             Some(Do::UsbLoad(v)) => { println!("would load {}", v.len()); m.loading = Some(menu::Loading { name: v[0].name.clone(), at: 1, of: v.len(), bar: 0.37, left: Some(171.), checking: false }); m.usb_started(); } Some(Do::UsbCancel) => { m.usb_over(Ok("Loading cancelled".into())); }
@@ -376,7 +388,7 @@ fn main() {
         if std::process::Command::new(dir.join("Crossbar.exe")).args(&args).spawn().is_ok() { return; } } }
     let _ = std::fs::create_dir_all(cfg.folder(0));
     let (tx, rx) = mpsc::channel(); let now = Instant::now();
-    let mut app = App { dir, from, cfg, win: None, gfx: None, art: text::Art::new(1.), batch: Batch::default(), menu: None, covers: Covers::default(), sound: sound::Sound::new(hidden), silent: hidden, hidden, rx, tx, last: now, ended: None, pads: gilrs::Gilrs::new().ok(), held: None, stick: None, focus: true,
+    let mut app = App { dir, from, cfg, win: None, gfx: None, art: text::Art::new(1.), batch: Batch::default(), menu: None, covers: Covers::default(), sound: sound::Sound::new(hidden), silent: hidden, hidden, rx, tx, last: now, ended: None, snap: None, pads: gilrs::Gilrs::new().ok(), held: None, stick: None, focus: true,
         game: None, want: None, combo: None, isos: vec![], look: now, end: None, frames: 0, stop_after: get("--seconds").and_then(|s| s.parse().ok()).map(|s| now + Duration::from_secs_f32(s)), cursor: now, quit_after: None, press: None, tiles: Tiles::default(), part: None, closing: false, first: get("--game").and_then(|s| s.parse().ok()).unwrap_or(0), job: None, start: now, told: 0, keys: get("--keys").iter().flat_map(|s| s.split_whitespace()).filter_map(|s| { let (t, k) = s.split_once(':')?; Some((t.parse().ok()?, match k { "u" => Key::Up, "d" => Key::Down, "a" => Key::Enter, "b" => Key::Back, "x" => Key::Erase, "l" => Key::Left, "r" => Key::Right, "y" => Key::Options, "h" => Key::Guide, _ => return None })) }).collect(),
         button: None, back: None, over: None, loud: now, seen: now, next: None, leave: None }; // --keys "5:d 6:a 1003:h": test key presses at those seconds, from 1000 on counted from the game's first picture
     if let (true, Some(q)) = (hidden, get("--play")) { app.press = Some(now + Duration::from_secs(5)); app.quit_after = q.parse().ok(); } // test: start the first game, close it after some seconds

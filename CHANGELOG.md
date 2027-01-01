@@ -1,0 +1,19 @@
+# Changelog
+
+## 1.2.0 (January 1, 2027)
+- Take a Picture in the Guide saves a picture of the game.
+- See the pictures of a game in the menu: press Y on it, then Pictures.
+- Use a picture as the cover or background of a game, or put your own files into the folder Covers. Original Artwork brings back the one from the disc.
+
+## 1.1.0 (January 1, 2027)
+- Settings for each game: resolution, smooth edges, sharpening, distant ground, picture shape and vibration. Press Y on a game, then Game Settings.
+- Problem reports for the Discord server, without names, folders or your profile.
+- If a game stops by itself, Crossbar offers to start it again or save a report.
+- Full screen or window in Settings. F11 switches at any time.
+
+## 1.0.1 (January 1, 2027)
+- A link to the Discord server in Settings.
+- Windows shows who made the programs and what they are for.
+
+## 1.0.0 (December 31, 2026)
+- The first public version: nine menu styles, a Guide on the Xbox button, your own .iso files, games and saves on USB drives, and automatic updates.

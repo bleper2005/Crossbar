@@ -29,13 +29,15 @@ pub fn picture(dir: &Path, backups: &Path, im: &Image) -> Result<()> {
 }
 pub fn png(i: &Image) -> Vec<u8> { let mut v = vec![]; { let mut e = png::Encoder::new(&mut v, i.w, i.h); e.set_color(png::ColorType::Rgba); e.write_header().unwrap().write_image_data(&i.px).unwrap(); } v }
 /// Middle square of a picture in the wanted size, every source pixel counted.
-pub fn square(a: &Image, n: u32) -> Image {
-    let s = a.w.min(a.h) as f32; let (ox, oy) = ((a.w as f32 - s) / 2., (a.h as f32 - s) / 2.); let k = s / n as f32; let mut px = Vec::with_capacity((n * n * 4) as usize);
+pub fn square(a: &Image, n: u32) -> Image { fill(a, n, n) }
+/// The same for any shape.
+pub fn fill(a: &Image, nw: u32, nh: u32) -> Image {
+    let k = (a.w as f32 / nw as f32).min(a.h as f32 / nh as f32); let (ox, oy) = ((a.w as f32 - nw as f32 * k) / 2., (a.h as f32 - nh as f32 * k) / 2.); let mut px = Vec::with_capacity((nw * nh * 4) as usize);
     let part = |i: u32, o: f32, max: u32| { let (f, t) = (o + i as f32 * k, o + (i + 1) as f32 * k); (f.floor() as u32..(t.ceil() as u32).min(max)).map(move |p| (p, ((p + 1) as f32).min(t) - (p as f32).max(f))).filter(|p| p.1 > 0.0001).collect::<Vec<_>>() };
-    for y in 0..n { let ys = part(y, oy, a.h); for x in 0..n { let xs = part(x, ox, a.w); let mut c = [0f32; 4]; let mut w = 0.;
+    for y in 0..nh { let ys = part(y, oy, a.h); for x in 0..nw { let xs = part(x, ox, a.w); let mut c = [0f32; 4]; let mut w = 0.;
         for (sy, wy) in &ys { for (sx, wx) in &xs { let o = ((sy * a.w + sx) * 4) as usize; for i in 0..4 { c[i] += a.px[o + i] as f32 * wy * wx; } w += wy * wx; } }
         px.extend(c.map(|v| (v / w).round() as u8)); } }
-    Image { w: n, h: n, px }
+    Image { w: nw, h: nh, px }
 }
 pub fn load(p: &Path) -> Option<Image> { decode(&fs::read(p).ok()?) }
 pub fn decode(b: &[u8]) -> Option<Image> {

@@ -10,7 +10,7 @@ pub(super) struct Tab { name: &'static str, icon: &'static str, first: List }
 pub struct Guide {
     pub open: bool, a: f32, pub game: Option<usize>, shot: Option<TexId>, tabs: Vec<Tab>, tab: usize, tab_pos: f32, leaf: Vec<Leaf>, page_a: f32, before: usize,
     /// the game is being ended: fade to black and wait
-    leaving: bool, dark: f32,
+    leaving: bool, dark: f32, /** the picture of this moment is saved */ snapped: bool,
 }
 impl Guide {
     pub fn seen(&self) -> bool { self.open || self.a > 0. || self.leaving }
@@ -36,7 +36,9 @@ impl Menu {
         self.guide.game = None; self.fill(); None
     }
     /// Opens the Guide over the game with this number. Gives back an old picture that can be thrown away.
-    pub fn guide_over(&mut self, i: usize, shot: Option<Shot>) -> Option<TexId> { let old = self.guide.shot.take(); self.guide.shot = shot.map(|s| s.0); self.guide.game = Some(i); self.guide.a = 0.; self.fill(); old }
+    pub fn guide_over(&mut self, i: usize, shot: Option<Shot>) -> Option<TexId> { let old = self.guide.shot.take(); self.guide.shot = shot.map(|s| s.0); self.guide.game = Some(i); self.guide.a = 0.; self.guide.snapped = false; self.fill(); old }
+    /// The picture was saved.
+    pub fn snapped(&mut self) { if !self.guide.in_game() || !self.guide.open { return; } self.guide.snapped = true; let old: Vec<usize> = self.guide.tabs.iter().map(|t| t.first.sel).collect(); self.guide.tabs = self.guide_tabs(); for (t, s) in self.guide.tabs.iter_mut().zip(old) { t.first.sel = s.min(t.first.items.len() - 1); t.first.pos = t.first.sel as f32; } }
     fn fill(&mut self) {
         self.guide.tabs = self.guide_tabs(); self.guide.leaf.clear(); self.guide.tab = if self.dash == 0 { 2 } else { self.guide.tabs.len().min(3) / 2 }; self.guide.tab_pos = self.guide.tab as f32;
         self.guide.open = true; self.guide.leaving = false; self.guide.dark = 0.; self.guide.page_a = 0.; self.sounds.push(Snd::Panel);
@@ -48,7 +50,7 @@ impl Menu {
         let mut main = vec![]; if let Some(i) = now { main.push(it("play", if ps { "Resume Game" } else { "Resume" }, g.get(i).map_or(String::new(), |g| g.name.clone()), Act::Resume)); }
         let of = now.or_else(|| match self.item().act { Act::Play(i) | Act::GameInfo(i) => Some(i), _ => None }).or((!g.is_empty()).then_some(0)).filter(|i| g.get(*i).is_some_and(|g| !g.achievements.is_empty()));
         if let Some(i) = of { let p = g[i].points(); let mut t = it("trophies", if ps { "Trophies" } else { "Achievements" }, if now.is_some() { format!("{} of {}", p.2, p.3) } else { g[i].name.clone() }, Act::Open).id("ach"); t.kids = g[i].achievements.iter().enumerate().map(|(k, a)| Item::new(if a.badge.is_empty() { Pic::Icon(if a.done { "gold" } else { "locked" }) } else { Pic::Badge(i, k) }, a.name.clone(), format!("{} G", a.score), Act::TrophyInfo(i, k))).collect(); main.push(t); }
-        if let Some(i) = now { if self.cfg.cheat_menu && g.get(i).is_some_and(|g| has_cheats(g.id)) { main.push(it("cheat", "Cheat Menu", String::new(), Act::CheatsNow)); } }
+        if let Some(i) = now { if self.cfg.cheat_menu && g.get(i).is_some_and(|g| has_cheats(g.id)) { main.push(it("cheat", "Cheat Menu", String::new(), Act::CheatsNow)); } main.push(if self.guide.snapped { it("camera", "Picture Saved", String::new(), Act::None).id("snap") } else { it("camera", "Take a Picture", String::new(), Act::Snap).id("snap") }); }
         let (s, _, n) = self.score(); let mut me = it("user", if ps { "Profile" } else { "Gamer Profile" }, self.lib.gamertag.clone(), Act::Open).id("me"); let t: u64 = self.cfg.played.values().sum();
         me.kids = vec![it("user", "Name", if self.lib.gamertag.is_empty() { "Player".into() } else { self.lib.gamertag.clone() }, Act::None), it("words", "Motto", if self.cfg.motto.is_empty() { "None".into() } else { self.cfg.motto.clone() }, Act::None), it("gold", "Gamerscore", s.to_string(), Act::None), it("trophies", "Achievements", n.to_string(), Act::None), it("clock", "Time Played", spent(t), Act::None)];
         if !ps { main.push(me.clone()); } if now.is_some() { main.push(if ps { it("power", "Quit Game", String::new(), Act::Ask(Box::new(Act::Leave))) } else { it("screen", self.leave_name(), String::new(), Act::Ask(Box::new(Act::Leave))) }); }
@@ -89,6 +91,7 @@ impl Menu {
     }
     fn run_guide(&mut self, a: Act) -> Option<Do> {
         match a {
+            Act::Snap => { self.sounds.push(Snd::Enter); return Some(Do::Snap); }
             Act::Resume => return self.shut(false), Act::CheatsNow => return self.shut(true),
             Act::Stay => { self.guide.leaf.pop(); self.guide.page_a = 0.; self.sounds.push(Snd::Back); }
             Act::Open | Act::Ask(_) | Act::Setting(_) => self.push_leaf(a),

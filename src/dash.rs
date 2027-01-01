@@ -160,7 +160,7 @@ impl Menu {
                 k => { d.r([x, y + s.h - 1., w, 1.2], c(0x8f9696), 0.75 * al); if on > 0. { let (t, u) = if k == 5 { (c(0x17a817), c(0x109410)) } else { (c(0x5fae08), c(0x3f8204)) }; d.v([x, y, w, s.h], t, u, al * on, 0.); } shade(c(0x26292b), WHITE3, sel) }
             };
             let dim = if it.act == Act::None { 0.55 } else { 1. }; let mut tx = x + 16.;
-            let small = !matches!(it.pic, Pic::Icon(_)); if it.pic == Pic::Icon("none") {} else if small || big { let q = s.h - 8.; self.thumb(d, it.pic, [x + 9., y + 4., q, q], 0., ink, al * dim); tx = x + q + 20.; } else if s.kind != 3 && s.kind != 5 || (matches!(it.act, Act::Open | Act::Usb | Act::Browse(_) | Act::Resume | Act::CheatsNow) || matches!(&it.act, Act::Ask(a) if **a == Act::Leave)) { self.thumb(d, it.pic, [x + 8., m - 17., 34., 34.], 0., ink, al * dim * 0.92); tx = x + 52.; }
+            let small = !matches!(it.pic, Pic::Icon(_)); if it.pic == Pic::Icon("none") {} else if small || big { let q = s.h - 8.; self.thumb(d, it.pic, [x + 9., y + 4., q, q], 0., ink, al * dim); tx = x + q + 20.; } else if s.kind != 3 && s.kind != 5 || it.id == "snap" || (matches!(it.act, Act::Open | Act::Usb | Act::Browse(_) | Act::Resume | Act::CheatsNow) || matches!(&it.act, Act::Ask(a) if **a == Act::Leave)) { self.thumb(d, it.pic, [x + 8., m - 17., 34., 34.], 0., ink, al * dim * 0.92); tx = x + 52.; }
             let right = x + w - 14.; let val = if s.value || big { it.sub.clone() } else { String::new() };
             if big { let t = d.fit(f, &it.title, z, right - tx); d.t(f, &t, tx, m - 14., z, ink, al * dim, 0.); let t = d.fit(f, &val, 17., right - tx); d.t(f, &t, tx, m + 15., 17., ink, al * 0.72, 0.); }
             else { let vw = if val.is_empty() { 0. } else { let v = d.fit(f, &val, z * 0.9, w * 0.55); let vw = d.wide(f, &v, z * 0.9); d.t(f, &v, right - vw, m, z * 0.9, ink, al * 0.8, 0.); vw + 16. }; let t = d.fit(f, &it.title, z, right - tx - vw); d.t(f, &t, tx, m, z, ink, al * dim, 0.); }
@@ -377,6 +377,7 @@ impl Menu {
 
     // ---- windows over the menu: options, choices, facts, loading ----
     fn draw_windows(&self, d: &mut D, w: f32, m: f32) {
+        self.draw_view(d.g, d.art, d.b, w, m);
         let ox = (w - 1280.) / 2.; let p = ease(self.panel.a) * m; let now_ = now(); let time = super::clock(now_.hour, now_.minute, self.cfg.clock24); let inf = ease(self.info.a) * m; let me = if self.me.is_some() { Pic::Me } else { Pic::Icon("user") }; let green = if self.dash == 5 { 5 } else { 3 };
         let choice = self.panel.now.is_some(); let head = self.panel.title.clone(); let list = List { items: self.panel.rows.iter().enumerate().map(|(i, r)| Item::new(Pic::Icon("none"), r.0.clone(), if self.panel.now == Some(i) { "Now" } else { "" }, r.1.clone())).collect(), sel: self.panel.sel, pos: self.panel.pos };
         if self.dash == 1 { let k = p.max(inf); if k > 0.004 { // the Guide comes in from the left
