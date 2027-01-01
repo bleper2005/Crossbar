@@ -1,6 +1,6 @@
 //! Crossbar: a console style menu for Xbox 360 games in Xenia.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod config; mod gfx; mod icons; mod library; mod menu; mod profile; mod saves; mod sound; mod stfs; mod text; mod update; mod usb;
+mod config; mod gfx; mod icons; mod library; mod menu; mod profile; mod report; mod saves; mod sound; mod stfs; mod text; mod tune; mod update; mod usb;
 use config::Config; use gfx::{Batch, Gfx, Image, WHITE}; use library::Library; use menu::{Do, Key, Menu};
 use std::{path::{Path, PathBuf}, process::Child, sync::{mpsc, Arc}, time::{Duration, Instant}};
 use winit::{application::ApplicationHandler, event::{ElementState, WindowEvent}, event_loop::{ActiveEventLoop, ControlFlow, EventLoop}, keyboard::{Key as K, NamedKey}, window::{Fullscreen, Window, WindowId}};
@@ -84,6 +84,15 @@ fn start_game(cfg: &Config, iso: &Path, dir: &Path, host: usize, better: &[Strin
     let mut c = std::process::Command::new(&e); c.current_dir(e.parent().unwrap_or(dir)).arg(format!("--storage_root={}", data.display())).arg(format!("--host_window={host}"));
     c.arg("--fullscreen=false").arg("--guide_button=false").arg(format!("--cheat_menu={}", cfg.cheat_menu)).arg("--first_profile_name=Player").args(better).args(&cfg.extra_args).arg(iso).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().inspect(tie)
 }
+/// The whole screen the window is on, or a window.
+fn whole(window: bool) -> Option<Fullscreen> { (!window).then_some(Fullscreen::Borderless(None)) }
+/// A text file about one game for the Discord server.
+fn make_report(m: &Menu, i: usize, dir: &Path, graphics: String, ended: String) -> std::io::Result<PathBuf> {
+    let g = &m.lib.games[i]; let var = |n: &str| std::env::var(n).unwrap_or_default(); let mut lines = vec![("Crossbar", VERSION.to_string()), ("Graphics", graphics)]; lines.extend(report::pc()); let own = m.cfg.names.get(&g.file()).map(|_| g.disc_name.clone()).unwrap_or(g.name.clone());
+    lines.extend([("Menu style", menu::style(m.dash).to_string()), ("Game settings", Some(tune::words(m.cfg.tuned.get(&g.file()))).filter(|w| !w.is_empty()).unwrap_or("normal".into())), ("Settings that come with Crossbar", update::arguments(&m.fixes, g.id).join(" ")), ("Extra words for the engine", m.cfg.extra_args.join(" ")), ("Last ended", ended)]);
+    let secret = vec![var("USERNAME"), var("COMPUTERNAME"), var("USERDOMAIN"), m.lib.gamertag.clone(), m.lib.xbox.gamertag.clone()]; let now = menu::date(library::unix(std::time::SystemTime::now()), true).replace("  ", " ").replace('/', "-").replace(':', ".");
+    report::write(&m.cfg.home.join("Problem reports"), &engine(&m.cfg, dir).with_file_name("xenia.log"), &report::About { game: own, title: g.id, lines, secret }, &now)
+}
 /// If this program ever crashes, Windows also ends the emulator, so it can't stay behind unseen.
 pub(crate) fn tie(c: &Child) {
     use windows_sys::Win32::System::JobObjects::*; use std::os::windows::io::AsRawHandle;
@@ -137,7 +146,7 @@ const HOLD: u32 = WM_APP + 0x50; const CHEATS: u32 = WM_APP + 0x51;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 struct App {
     dir: PathBuf, /** updates come from here instead of GitHub, for tests */ from: String, cfg: Config, win: Option<Arc<Window>>, gfx: Option<Gfx>, art: text::Art, batch: Batch, menu: Option<Menu>, covers: Covers, sound: sound::Sound, silent: bool, hidden: bool,
-    rx: mpsc::Receiver<News>, tx: mpsc::Sender<News>, last: Instant, pads: Option<gilrs::Gilrs>, held: Option<(Key, Instant)>, stick: Option<Key>, focus: bool,
+    rx: mpsc::Receiver<News>, tx: mpsc::Sender<News>, last: Instant, /** which game ended last, and how */ ended: Option<(PathBuf, String)>, pads: Option<gilrs::Gilrs>, held: Option<(Key, Instant)>, stick: Option<Key>, focus: bool,
     game: Option<(Child, usize, Instant)>, want: Option<(usize, Instant)>, combo: Option<Instant>, isos: Vec<PathBuf>, look: Instant, end: Option<Instant>, frames: u32, stop_after: Option<Instant>, cursor: Instant, quit_after: Option<f32>, press: Option<Instant>, tiles: Tiles, part: Option<usize>, closing: bool, first: u32, job: Option<usb::Job>, start: Instant, told: u64, keys: Vec<(f32, Key)>,
     /// the Xbox button, and the way back into the game: (with the cheat menu, since)
     button: Option<Arc<Button>>, back: Option<(bool, Instant)>, /** pictures drawn since the Guide opened; then the game can be hidden */ over: Option<(u32, Instant)>, loud: Instant, seen: Instant, next: Option<usize>, leave: Option<Instant>,
@@ -151,13 +160,15 @@ impl App {
             Some(Do::OpenFolder) => { let p = m.cfg.folder(0); let _ = std::fs::create_dir_all(&p); if !self.hidden { if let Err(e) = std::process::Command::new("explorer.exe").arg(&p).spawn() { m.say(&format!("Windows could not open it: {e}")); } else if let Some(w) = &self.win { w.set_minimized(true); } } }
             Some(Do::Job(j, yes)) => { let (at, tx) = (places(m), self.tx.clone()); std::thread::spawn(move || { let r = saves::run(&at, &j, yes); let _ = tx.send(News::Saves(j, r)); }); }
             Some(Do::Update) => self.look_for_updates(0, true),
+            Some(Do::Report(i)) => { let r = make_report(m, i, &self.dir, self.gfx.as_ref().map(|g| g.adapter.clone()).unwrap_or_default(), self.ended.as_ref().filter(|e| e.0 == m.lib.games[i].iso).map(|e| e.1.clone()).unwrap_or_default());
+                match r { Ok(p) => { m.say("Saved. Post the file on the Discord server, under Help."); m.hold_note(); if !self.hidden { use std::os::windows::process::CommandExt; if std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn().is_ok() { if let Some(w) = &self.win { w.set_minimized(true); } } } println!("report: {}", p.display()); } Err(e) => m.say(&format!("The report could not be saved: {e}")) } }
             Some(Do::Discord) => if !self.hidden { if let Err(e) = std::process::Command::new("explorer.exe").arg("https://discord.gg/CGwVmkdeP6").spawn() { m.say(&format!("Windows could not open it: {e}")); } else if let Some(w) = &self.win { w.set_minimized(true); } }
             Some(Do::Quit) => self.end = Some(Instant::now()),
             Some(d @ (Do::Rename(_) | Do::Picture(_))) => if let Some(g) = &mut self.gfx { let t = change_profile(m, g, &self.tiles, &self.dir, d); m.say(&t); },
             Some(Do::UsbFind) => look_usb(m, &self.dir, &self.tx, false),
             Some(Do::UsbLoad(v)) => match usb::Job::start(&loader(&m.cfg, &self.dir), &m.cfg.folder(0), v, m.cfg.usb_speed, m.cfg.usb_check) { Ok(j) => { self.job = Some(j); self.load(); if let Some(m) = &mut self.menu { m.usb_started(); } } Err(e) => m.usb_over(Err(e)) },
             Some(Do::UsbCancel) => { if let Some(mut j) = self.job.take() { j.cancel(); } m.cfg.unfinished = PathBuf::new(); m.cfg.save(); m.usb_over(Ok("Loading cancelled".into())); }
-            Some(Do::Saved) => { m.cfg.save(); self.look = Instant::now() - Duration::from_secs(60); }
+            Some(Do::Saved) => { m.cfg.save(); if let (Some(w), false) = (&self.win, self.hidden) { if w.fullscreen().is_none() != m.cfg.window { w.set_fullscreen(whole(m.cfg.window)); } } self.look = Instant::now() - Duration::from_secs(60); }
             Some(Do::Resume(c)) => self.back = Some((c, Instant::now())),
             Some(Do::Leave(n)) => { self.next = n; self.leave = Some(Instant::now()); self.close_game(); }
             Some(Do::TurnOff) => { self.end = Some(Instant::now()); if self.game.is_some() { self.closing = true; self.close_game(); } }
@@ -233,12 +244,12 @@ impl App {
         if press { self.close_game(); self.combo = Some(Instant::now() + Duration::from_secs(3600)); } // once per press
         self.resume(); if self.leave.is_some_and(|t| t.elapsed().as_secs() > 20) { self.leave = None; if let Some((c, ..)) = &mut self.game { println!("the game did not close by itself"); let _ = c.kill(); } }
         let Some(m) = &mut self.menu else { return };
-        if let Some((i, t)) = self.want { if t.elapsed().as_millis() > 750 { self.want = None; match start_game(&m.cfg, &m.lib.games[i].iso, &self.dir, host as usize, &update::arguments(&m.fixes, m.lib.games[i].id)) { Ok(c) => { println!("started {} as {}", m.lib.games[i].name, c.id()); self.game = Some((c, i, Instant::now())) } Err(e) => { m.game_over(); m.say(&format!("The game could not be started: {e}")); } } } }
+        if let Some((i, t)) = self.want { if t.elapsed().as_millis() > 750 { self.want = None; match start_game(&m.cfg, &m.lib.games[i].iso, &self.dir, host as usize, &[update::arguments(&m.fixes, m.lib.games[i].id), tune::arguments(m.cfg.tuned.get(&m.lib.games[i].file()))].concat()) { Ok(c) => { println!("started {} as {}", m.lib.games[i].name, c.id()); self.game = Some((c, i, Instant::now())) } Err(e) => { m.game_over(); m.say(&format!("The game could not be started: {e}")); } } } }
         if let Some((c, i, t)) = &mut self.game {
             if let Ok(Some(code)) = c.try_wait() {
                 println!("game ended after {} s, {code}, {} pictures drawn so far", t.elapsed().as_secs(), self.frames);
                 let s = t.elapsed().as_secs(); let x = &m.lib.games[*i]; *m.cfg.played.entry(x.time_key()).or_default() += s; m.cfg.last.insert(x.file(), library::unix(std::time::SystemTime::now())); m.cfg.save(); let short = s < 6;
-                self.game = None; self.part = None; self.combo = None; if self.closing { el.exit(); return; } self.sound.sleep(false); m.game_over(); self.back = None; self.over = None; self.leave = None; if short { m.say("The game closed again right away"); }
+                let broke = (!code.success() || short) && self.leave.is_none(); self.ended = Some((x.iso.clone(), format!("after {s} s, {code}"))); if broke && self.next.is_none() { m.broke = Some(x.iso.clone()); } self.game = None; self.part = None; self.combo = None; if self.closing { el.exit(); return; } self.sound.sleep(false); m.game_over(); self.back = None; self.over = None; self.leave = None;
                 match self.next.take().and_then(|i| m.start(i)) { Some(Do::Play(i)) => self.want = Some((i, Instant::now())), _ => load_library(&m.cfg, self.tx.clone(), self.dir.join("Pictures")) } self.held = None; self.last = Instant::now();
                 if let (Some(w), false) = (&self.win, self.hidden) { unsafe { if GetForegroundWindow() == host { SetFocus(host); } } w.focus_window(); }
             }
@@ -252,7 +263,7 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.win.is_some() { return; }
         let mut a = Window::default_attributes().with_title("Crossbar").with_visible(false).with_window_icon(icon());
-        a = if self.hidden { a.with_inner_size(winit::dpi::PhysicalSize::new(1920, 1080)).with_position(winit::dpi::PhysicalPosition::new(-9000, -9000)).with_decorations(false).with_active(false) } else { a.with_inner_size(winit::dpi::LogicalSize::new(1280, 720)).with_fullscreen(Some(Fullscreen::Borderless(None))) };
+        a = if self.hidden { a.with_inner_size(winit::dpi::PhysicalSize::new(1920, 1080)).with_position(winit::dpi::PhysicalPosition::new(-9000, -9000)).with_decorations(false).with_active(false) } else { a.with_inner_size(winit::dpi::LogicalSize::new(1280, 720)).with_fullscreen(whole(self.cfg.window)) };
         let w = Arc::new(el.create_window(a).unwrap()); let s = w.inner_size(); let g = match Gfx::new(Some(w.clone()), (s.width.max(1), s.height.max(1))) { Ok(g) => g, Err(e) => { eprintln!("graphics: {e}"); el.exit(); return; } };
         println!("{} {}x{}", g.adapter, s.width, s.height); w.set_visible(true); w.set_cursor_visible(false); self.gfx = Some(g); self.win = Some(w); self.isos = library::iso_list(&self.cfg.sources());
         let lib = library::scan(&self.cfg.sources(), &self.cfg.data(), &self.cfg.file); if !self.cfg.unfinished.as_os_str().is_empty() { usb::clean(&self.cfg.unfinished); self.cfg.unfinished = PathBuf::new(); }
@@ -271,7 +282,7 @@ impl ApplicationHandler for App {
                 let k = match &event.logical_key { K::Named(NamedKey::ArrowUp) => Key::Up, K::Named(NamedKey::ArrowDown) => Key::Down, K::Named(NamedKey::ArrowLeft) => Key::Left, K::Named(NamedKey::ArrowRight) => Key::Right, K::Named(NamedKey::Enter) => Key::Enter,
                     K::Named(NamedKey::Escape | NamedKey::Backspace) => Key::Back, K::Named(NamedKey::Tab) => Key::Options, K::Named(NamedKey::PageUp) => Key::TabLeft, K::Named(NamedKey::PageDown) => Key::TabRight,
                     K::Named(NamedKey::Delete) => Key::Erase, K::Character(c) => match c.to_lowercase().as_str() { "a" => Key::Enter, "b" => Key::Back, "x" => Key::Erase, "y" => Key::Options, _ => return }, // like the button hints
-                    K::Named(NamedKey::F11) if event.state == ElementState::Pressed => { if let Some(w) = &self.win { w.set_fullscreen(if w.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) }); } return; } _ => return };
+                    K::Named(NamedKey::F11) if event.state == ElementState::Pressed => { if let Some(w) = &self.win { let on = w.fullscreen().is_some(); w.set_fullscreen(whole(on)); if let Some(m) = &mut self.menu { m.cfg.window = on; m.cfg.save(); m.set_library(m.lib.clone()); } } return; } _ => return };
                 if event.state == ElementState::Pressed { self.down(k); } else { self.up(k); }
             }
             WindowEvent::RedrawRequested => {
@@ -318,7 +329,7 @@ fn pictures(cfg: Config, settings: &Path, dir: &Path, size: (u32, u32), steps: &
         let k = match s { "u" => Key::Up, "d" => Key::Down, "l" => Key::Left, "r" => Key::Right, "a" => Key::Enter, "b" => Key::Back, "y" => Key::Options, "lt" => Key::TabLeft, "rt" => Key::TabRight, "x" => Key::Erase, "st" => Key::Done, "h" => Key::Guide, "g" => { m.game_over(); continue; }
             "p" => { m.playing = true; if !m.asleep() { println!("no game is running"); } let t = shot_of.as_ref().and_then(|p| profile::load(p)).map(|i| menu::Shot(g.load(&i, false))); m.guide_over(0, t); continue; }
             _ => { if let Some(t) = s.strip_prefix("z:") { let (seed, n) = t.split_once(':').unwrap(); random_keys(&mut m, &mut g, seed.parse().unwrap(), n.parse().unwrap()); } else if let Some(t) = s.strip_prefix('w') { step(&mut m, t.parse().unwrap()); } else if let Some(n) = s.strip_prefix("s:") { shot(&m, &mut g, n); } else if let Some(n) = s.strip_prefix("f:") { let (n, c) = n.split_once(':').unwrap(); for i in 0..c.parse::<u32>().unwrap() { m.tick(1. / 60.); shot(&m, &mut g, &format!("{n}{i:02}")); } } continue; } };
-        match m.press(k, false) { Some(Do::Play(i)) => println!("would start {}", m.lib.games[i].iso.display()), Some(Do::Browse(p)) => { let v = look_into(&p); println!("folder {}: {} entries", p.display(), v.len()); m.walked(p, v); } Some(Do::OpenFolder) => println!("would open the games folder"), Some(Do::Discord) => println!("would open the Discord server"), Some(Do::Update) => m.say("You have the newest version"),
+        match m.press(k, false) { Some(Do::Play(i)) => println!("would start {}", m.lib.games[i].iso.display()), Some(Do::Browse(p)) => { let v = look_into(&p); println!("folder {}: {} entries", p.display(), v.len()); m.walked(p, v); } Some(Do::OpenFolder) => println!("would open the games folder"), Some(Do::Discord) => println!("would open the Discord server"), Some(Do::Report(i)) => { let p = make_report(&m, i, dir, g.adapter.clone(), String::new()); println!("report: {p:?}"); } Some(Do::Update) => m.say("You have the newest version"),
             Some(Do::Job(j, yes)) => { let r = saves::run(&places(&m), &j, yes); println!("saves: {r:?}"); let ok = r.is_ok(); m.job_over(j, r); if ok { let l = library::scan(&m.cfg.sources(), &m.cfg.data(), settings); m.set_library(l); let s = saves::scan(&places(&m), &m.lib.games); let v = usb::find(&loader(&m.cfg, dir), &m.cfg.folder(0), &m.cfg.usb_folders); m.usb_found(v, s, true); } }
             Some(d @ (Do::Rename(_) | Do::Picture(_))) => { let t = change_profile(&mut m, &mut g, &ti, dir, d); println!("{t}"); m.say(&t); } Some(Do::UsbFind) => { let v = usb::find(&loader(&m.cfg, dir), &m.cfg.folder(0), &m.cfg.usb_folders); println!("usb: {:?}", v.as_ref().map(|v| v.iter().map(|f| (f.name.clone(), f.size, f.have)).collect::<Vec<_>>())); let s = saves::scan(&places(&m), &m.lib.games); println!("saves on usb: {:?}", s.saves.iter().map(|s| (&s.game, &s.title, s.console)).collect::<Vec<_>>()); m.usb_found(v, s, false); }
             Some(Do::UsbLoad(v)) => { println!("would load {}", v.len()); m.loading = Some(menu::Loading { name: v[0].name.clone(), at: 1, of: v.len(), bar: 0.37, left: Some(171.), checking: false }); m.usb_started(); } Some(Do::UsbCancel) => { m.usb_over(Ok("Loading cancelled".into())); }
@@ -365,7 +376,7 @@ fn main() {
         if std::process::Command::new(dir.join("Crossbar.exe")).args(&args).spawn().is_ok() { return; } } }
     let _ = std::fs::create_dir_all(cfg.folder(0));
     let (tx, rx) = mpsc::channel(); let now = Instant::now();
-    let mut app = App { dir, from, cfg, win: None, gfx: None, art: text::Art::new(1.), batch: Batch::default(), menu: None, covers: Covers::default(), sound: sound::Sound::new(hidden), silent: hidden, hidden, rx, tx, last: now, pads: gilrs::Gilrs::new().ok(), held: None, stick: None, focus: true,
+    let mut app = App { dir, from, cfg, win: None, gfx: None, art: text::Art::new(1.), batch: Batch::default(), menu: None, covers: Covers::default(), sound: sound::Sound::new(hidden), silent: hidden, hidden, rx, tx, last: now, ended: None, pads: gilrs::Gilrs::new().ok(), held: None, stick: None, focus: true,
         game: None, want: None, combo: None, isos: vec![], look: now, end: None, frames: 0, stop_after: get("--seconds").and_then(|s| s.parse().ok()).map(|s| now + Duration::from_secs_f32(s)), cursor: now, quit_after: None, press: None, tiles: Tiles::default(), part: None, closing: false, first: get("--game").and_then(|s| s.parse().ok()).unwrap_or(0), job: None, start: now, told: 0, keys: get("--keys").iter().flat_map(|s| s.split_whitespace()).filter_map(|s| { let (t, k) = s.split_once(':')?; Some((t.parse().ok()?, match k { "u" => Key::Up, "d" => Key::Down, "a" => Key::Enter, "b" => Key::Back, "x" => Key::Erase, "l" => Key::Left, "r" => Key::Right, "y" => Key::Options, "h" => Key::Guide, _ => return None })) }).collect(),
         button: None, back: None, over: None, loud: now, seen: now, next: None, leave: None }; // --keys "5:d 6:a 1003:h": test key presses at those seconds, from 1000 on counted from the game's first picture
     if let (true, Some(q)) = (hidden, get("--play")) { app.press = Some(now + Duration::from_secs(5)); app.quit_after = q.parse().ok(); } // test: start the first game, close it after some seconds

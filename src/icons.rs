@@ -17,6 +17,7 @@ pub fn svg(name: &str) -> String {
         "folder" => r#"<path fill="url(#d)" d="M10 24a5 5 0 0 1 5-5h21l8 8h37a5 5 0 0 1 5 5v6H10z"/><path fill="url(#s)" d="M8 36h80v37a5 5 0 0 1-5 5H13a5 5 0 0 1-5-5z"/>"#.into(),
         "usb" => r#"<path fill-rule="evenodd" fill="url(#s)" d="M34 8h28a3 3 0 0 1 3 3v21h4a6 6 0 0 1 6 6v43a7 7 0 0 1-7 7H28a7 7 0 0 1-7-7V38a6 6 0 0 1 6-6h4V11a3 3 0 0 1 3-3zm4 7v17h20V15zm3 5h5v6h-5zm9 0h5v6h-5z"/><path fill="none" stroke="url(#d)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" d="M48 42v26M39 60l9 9 9-9M36 78h24"/>"#.into(),
         "pen" => r#"<path fill="url(#s)" d="M66 11a6 6 0 0 1 8 0l11 11a6 6 0 0 1 0 8l-7 7-19-19zM54 23l19 19-37 37-25 6 6-25z"/>"#.into(),
+        "window" => r#"<path fill-rule="evenodd" fill="url(#s)" d="M16 18h64a6 6 0 0 1 6 6v48a6 6 0 0 1-6 6H16a6 6 0 0 1-6-6V24a6 6 0 0 1 6-6zm2 18v34h60V36zm48-11v5h5v-5zm-10 0v5h5v-5z"/>"#.into(),
         "words" => r#"<path fill-rule="evenodd" fill="url(#s)" d="M15 16h66a7 7 0 0 1 7 7v38a7 7 0 0 1-7 7H44L26 84V68H15a7 7 0 0 1-7-7V23a7 7 0 0 1 7-7zm8 14v7h50v-7zm0 16v7h34v-7z"/>"#.into(),
         "info" => r#"<path fill-rule="evenodd" fill="url(#s)" d="M48 10a38 38 0 1 0 0 76 38 38 0 0 0 0-76zm-5 14h10v10H43zm-3 16h13v24h5v7H39v-7h5V47h-4z"/>"#.into(),
         "power" => r#"<path fill="url(#s)" d="M43 10h10v36H43z"/><path fill="none" stroke="url(#s)" stroke-width="10" stroke-linecap="round" d="M31 22a32 32 0 1 0 34 0"/>"#.into(),

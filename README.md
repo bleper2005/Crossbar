@@ -13,6 +13,7 @@ A console style menu for playing your own Xbox 360 games on a Windows PC. You co
 - A Guide on the Xbox button, in every game and in every style
 - **Your own games:** put `.iso` files into the `Games` folder, or pick files and folders from any drive in the menu
 - **USB drives:** loads games that a 360 installed on a USB drive, and copies, moves, backs up and deletes saves in both directions
+- **Settings for each game** (Y, then **Game Settings**): resolution, smooth edges, sharpening, distant ground, picture shape and vibration. They are used from the next start of that game.
 - **Automatic updates:** new versions, and better settings for single games as they are found. You can turn this off.
 
 ![Saves on a USB drive](docs/usb.jpg)
@@ -29,7 +30,7 @@ A console style menu for playing your own Xbox 360 games on a Windows PC. You co
 
 Your first game creates a profile called "Player". You can change its name and picture in the menu.
 
-You need 64-bit Windows 10 or 11, a graphics card with DirectX 12, and best an Xbox controller. The menu also works with a keyboard: arrow keys, Enter, Esc, and Tab for options.
+You need 64-bit Windows 10 or 11, a graphics card with DirectX 12, and best an Xbox controller. The menu also works with a keyboard: arrow keys, Enter, Esc, and Tab for options. F11 switches between the full screen and a window.
 
 There are no games here and no help with getting them. Use copies of discs you own.
 
@@ -47,7 +48,7 @@ Before Crossbar replaces or deletes a save, it puts a copy into `Save backups`. 
 
 Crossbar looks for a new release on this page when it starts. It checks the SHA-256 of every file and puts it in at the next start. The old version stays next to it as `.old`. Nothing about you or your games is sent.
 
-`games.json` has the settings for single games. If a game has problems, [report it on Discord](https://discord.gg/CGwVmkdeP6) with the name of the game, your graphics card and what you see.
+`games.json` has the settings for single games. If a game has problems, press Y on it and choose **Problem Report**. Crossbar saves a text file with your version, graphics card and the log of the engine, without names, folders or your profile. Post it on [Discord](https://discord.gg/CGwVmkdeP6) and say what you see.
 
 ## The engine
 

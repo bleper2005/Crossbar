@@ -15,7 +15,7 @@ pub struct Config {
     pub dash: usize, pub music360: u32,
     /// 0 = changes with the month, 1.. = fixed colour
     pub colour: usize, pub daylight: bool, pub sparkles: bool, pub music: u32, pub sounds: u32,
-    pub games_fullscreen: bool, pub cheat_menu: bool, pub clock24: bool, pub intro: bool, pub motto: String,
+    pub window: bool, pub cheat_menu: bool, pub clock24: bool, pub intro: bool, pub motto: String,
     /// The built-in emulator. Empty = engine\\Crossbar Engine.exe next to this program.
     pub engine: PathBuf,
     /// Measured speeds of the last load from USB (bytes per second), for the next estimate.
@@ -27,13 +27,13 @@ pub struct Config {
     /// seconds played per title number, counted by this program
     pub played: BTreeMap<String, u64>,
     /// By file name: names given in the menu, and when a game was last started (for discs that share one title number).
-    pub names: BTreeMap<String, String>, pub last: BTreeMap<String, u64>,
+    pub names: BTreeMap<String, String>, pub last: BTreeMap<String, u64>, /** settings of single games, see tune.rs */ pub tuned: BTreeMap<String, crate::tune::Set>,
     #[serde(skip)] pub file: PathBuf, /** the folder of the settings */ #[serde(skip)] pub home: PathBuf,
 }
 impl Default for Config {
     fn default() -> Self {
         Self { xenia: PathBuf::new(), game_folders: vec!["Games".into()], isos: vec![], updates: true, version: String::new(), extra_args: vec![], dash: 0, music360: 0, colour: 0, daylight: true, sparkles: true,
-            music: 4, sounds: 7, games_fullscreen: true, cheat_menu: true, clock24: false, intro: true, motto: String::new(), engine: PathBuf::new(), usb_speed: 27e6, usb_check: 200e6, unfinished: PathBuf::new(), usb_folders: vec![], played: BTreeMap::new(), names: BTreeMap::new(), last: BTreeMap::new(), file: PathBuf::new(), home: PathBuf::new() }
+            music: 4, sounds: 7, window: false, cheat_menu: true, clock24: false, intro: true, motto: String::new(), engine: PathBuf::new(), usb_speed: 27e6, usb_check: 200e6, unfinished: PathBuf::new(), usb_folders: vec![], played: BTreeMap::new(), names: BTreeMap::new(), last: BTreeMap::new(), tuned: BTreeMap::new(), file: PathBuf::new(), home: PathBuf::new() }
     }
 }
 impl Config {
