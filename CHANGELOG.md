@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0 (January 1, 2027)
+- Play Time in the profile lists your games by how long you played them.
+- All Pictures in the profile shows the pictures from all games.
+
 ## 1.5.0 (January 1, 2027)
 - Drop .iso files or a folder with games onto the window to add them.
 - Controls in Settings shows all buttons and keys.
