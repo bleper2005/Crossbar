@@ -80,6 +80,13 @@ fn places(m: &Menu) -> saves::Places { saves::Places::new(&m.lib, &m.cfg.home, &
 fn engine(cfg: &Config, dir: &Path) -> PathBuf { if cfg.engine.as_os_str().is_empty() { dir.join("engine").join("Crossbar Engine.exe") } else { cfg.engine.clone() } }
 fn loader(cfg: &Config, dir: &Path) -> PathBuf { engine(cfg, dir).with_file_name("x360iso.exe") }
 /// With a host window the emulator draws inside of it and never has a window of its own.
+/// A second start writes the game of its shortcut into this file, for the Crossbar that is already open.
+const ASKED: &str = "start.txt";
+/// Starts the game with this file, or says that it is gone.
+fn begin(m: &mut Menu, p: &str) -> Option<(usize, Instant)> {
+    let same = |a: &Path| std::path::absolute(a).is_ok_and(|a| a.to_string_lossy().replace('/', "\\").eq_ignore_ascii_case(&p.replace('/', "\\")));
+    match m.lib.games.iter().position(|g| same(&g.iso)).and_then(|i| m.start(i)) { Some(Do::Play(i)) => Some((i, Instant::now())), _ => { m.say("This game is not in Crossbar any more"); None } }
+}
 fn start_game(cfg: &Config, iso: &Path, dir: &Path, host: usize, better: &[String]) -> std::io::Result<Child> {
     let e = engine(cfg, dir); let data = cfg.data(); std::fs::create_dir_all(&data)?;
     if !e.is_file() { return Err(std::io::Error::other(format!("{} is missing", e.display()))); }
@@ -150,7 +157,7 @@ const HOLD: u32 = WM_APP + 0x50; const CHEATS: u32 = WM_APP + 0x51;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 struct App {
     dir: PathBuf, /** updates come from here instead of GitHub, for tests */ from: String, cfg: Config, win: Option<Arc<Window>>, gfx: Option<Gfx>, art: text::Art, batch: Batch, menu: Option<Menu>, covers: Covers, sound: sound::Sound, silent: bool, hidden: bool,
-    rx: mpsc::Receiver<News>, tx: mpsc::Sender<News>, last: Instant, /** which game ended last, and how */ ended: Option<(PathBuf, String)>, /** the game's picture behind the open Guide */ snap: Option<Image>, /** games that ended since the library was last read */ played: Vec<PathBuf>, /** the game of the shortcut that started Crossbar */ begin: Option<String>, pads: Option<gilrs::Gilrs>, held: Option<(Key, Instant)>, stick: Option<Key>, focus: bool,
+    rx: mpsc::Receiver<News>, tx: mpsc::Sender<News>, last: Instant, /** which game ended last, and how */ ended: Option<(PathBuf, String)>, /** the game's picture behind the open Guide */ snap: Option<Image>, /** games that ended since the library was last read */ played: Vec<PathBuf>, /** the game of the shortcut that started Crossbar */ begin: Option<String>, /** last look for a shortcut */ asked: Instant, pads: Option<gilrs::Gilrs>, held: Option<(Key, Instant)>, stick: Option<Key>, focus: bool,
     game: Option<(Child, usize, Instant)>, want: Option<(usize, Instant)>, combo: Option<Instant>, isos: Vec<PathBuf>, look: Instant, end: Option<Instant>, frames: u32, stop_after: Option<Instant>, cursor: Instant, quit_after: Option<f32>, press: Option<Instant>, tiles: Tiles, part: Option<usize>, closing: bool, first: u32, job: Option<usb::Job>, start: Instant, told: u64, keys: Vec<(f32, Key)>,
     /// the Xbox button, and the way back into the game: (with the cheat menu, since)
     button: Option<Arc<Button>>, back: Option<(bool, Instant)>, /** pictures drawn since the Guide opened; then the game can be hidden */ over: Option<(u32, Instant)>, loud: Instant, seen: Instant, next: Option<usize>, leave: Option<Instant>,
@@ -271,6 +278,8 @@ impl App {
             }
             if m.asleep() && self.loud.elapsed().as_millis() > 1200 { self.sound.sleep(true); }
         }
+        if self.asked.elapsed().as_millis() >= 400 { self.asked = Instant::now(); let f = m.cfg.home.join(ASKED); // a shortcut was opened while Crossbar is open; a running game is never closed for it
+            if let Ok(p) = std::fs::read_to_string(&f) { let _ = std::fs::remove_file(&f); println!("asked to start {p}"); if self.game.is_none() && self.want.is_none() { if self.job.is_some() { m.say("Wait until the games from the USB drive are loaded"); } else { self.want = begin(m, &p); } } } }
         if self.look.elapsed().as_secs() >= 5 && self.game.is_none() { self.look = Instant::now(); let l = library::iso_list(&m.cfg.sources()); if l != self.isos { self.isos = l; load_library(&m.cfg, self.tx.clone(), self.dir.join("Pictures")); } }
         if (self.game.is_none() && !m.moving && self.end.is_some_and(|e| e.elapsed().as_millis() > 450)) || self.stop_after.is_some_and(|t| Instant::now() > t) { m.cfg.save(); el.exit(); }
     }
@@ -284,8 +293,7 @@ impl ApplicationHandler for App {
         println!("{} {}x{}", g.adapter, s.width, s.height); w.set_visible(true); w.set_cursor_visible(false); self.gfx = Some(g); self.win = Some(w); self.isos = library::iso_list(&self.cfg.sources());
         let lib = library::scan(&self.cfg.sources(), &self.cfg.data(), &self.cfg.file); if !self.cfg.unfinished.as_os_str().is_empty() { usb::clean(&self.cfg.unfinished); self.cfg.unfinished = PathBuf::new(); }
         let old = std::mem::replace(&mut self.cfg.version, VERSION.into()); let mut m = Menu::new(self.cfg.clone(), lib); m.cfg.save(); m.fixes = update::games(&self.dir); if !old.is_empty() && update::newer(VERSION, &old) { m.say(&format!("Crossbar was updated to version {VERSION}")); m.hold_note(); } if self.cfg.updates && (!self.hidden || !self.from.is_empty()) { self.look_for_updates(6, false); } load_library(&m.cfg, self.tx.clone(), self.dir.join("Pictures")); 
-        if let Some(p) = self.begin.take() { let same = |a: &Path| std::path::absolute(a).is_ok_and(|a| a.to_string_lossy().replace('/', "\\").eq_ignore_ascii_case(&p.replace('/', "\\"))); m.sounds.clear();
-            match m.lib.games.iter().position(|g| same(&g.iso)).and_then(|i| m.start(i)) { Some(Do::Play(i)) => self.want = Some((i, Instant::now())), _ => m.say("This game is not in Crossbar any more") } }
+        let _ = std::fs::remove_file(m.cfg.home.join(ASKED)); if let Some(p) = self.begin.take() { m.sounds.clear(); self.want = begin(&mut m, &p); }
         self.menu = Some(m); self.last = Instant::now();
     }
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
@@ -389,15 +397,17 @@ fn main() {
         if let Ok(mut g) = gilrs::Gilrs::new() { std::thread::sleep(Duration::from_millis(500)); while g.next_event().is_some() {} for (_, p) in g.gamepads() { println!("controller: {}", p.name()); } }
         println!("xbox controllers for Back + Start: {}", (0..4).filter(|i| unsafe { let mut s: XINPUT_STATE = std::mem::zeroed(); XInputGetState(*i, &mut s) == 0 }).count()); return; }
     let hidden = args.iter().any(|a| a == "--hidden");
-    if !hidden { unsafe { // a second start only brings the first one to the front
+    let ask = || if let Some(p) = get("--start") { let f = cfg.home.join(ASKED); let t = cfg.home.join("start.new"); if std::fs::write(&t, p).is_ok() { let _ = std::fs::rename(&t, &f); } };
+    if args.iter().any(|a| a == "--second") { ask(); return; } // test: what a second start does, without the window
+    if !hidden { unsafe { // a second start only brings the first one to the front and tells it which game to start
         let n: Vec<u16> = "Crossbar.OnlyOne\0".encode_utf16().collect(); ONLY.store(windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, n.as_ptr()), std::sync::atomic::Ordering::Relaxed);
-        if GetLastError() == ERROR_ALREADY_EXISTS { let t: Vec<u16> = "Crossbar\0".encode_utf16().collect(); let h = FindWindowW(std::ptr::null(), t.as_ptr()); if !h.is_null() { SetForegroundWindow(h); } return; } } }
+        if GetLastError() == ERROR_ALREADY_EXISTS { ask(); let t: Vec<u16> = "Crossbar\0".encode_utf16().collect(); let h = FindWindowW(std::ptr::null(), t.as_ptr()); if !h.is_null() { SetForegroundWindow(h); } return; } } }
     let from = get("--update-from").unwrap_or_default(); if !hidden || !from.is_empty() { if let Some(v) = update::install(&dir) { // the new program takes over
         println!("installed {v}"); let h = ONLY.load(std::sync::atomic::Ordering::Relaxed); if !h.is_null() { unsafe { CloseHandle(h); } }
         if std::process::Command::new(dir.join("Crossbar.exe")).args(&args).spawn().is_ok() { return; } } }
     let _ = std::fs::create_dir_all(cfg.folder(0));
     let (tx, rx) = mpsc::channel(); let now = Instant::now();
-    let mut app = App { dir, from, cfg, win: None, gfx: None, art: text::Art::new(1.), batch: Batch::default(), menu: None, covers: Covers::default(), sound: sound::Sound::new(hidden), silent: hidden, hidden, rx, tx, last: now, ended: None, snap: None, played: vec![], begin: get("--start"), pads: gilrs::Gilrs::new().ok(), held: None, stick: None, focus: true,
+    let mut app = App { dir, from, cfg, win: None, gfx: None, art: text::Art::new(1.), batch: Batch::default(), menu: None, covers: Covers::default(), sound: sound::Sound::new(hidden), silent: hidden, hidden, rx, tx, last: now, ended: None, snap: None, played: vec![], begin: get("--start"), asked: now, pads: gilrs::Gilrs::new().ok(), held: None, stick: None, focus: true,
         game: None, want: None, combo: None, isos: vec![], look: now, end: None, frames: 0, stop_after: get("--seconds").and_then(|s| s.parse().ok()).map(|s| now + Duration::from_secs_f32(s)), cursor: now, quit_after: None, press: None, tiles: Tiles::default(), part: None, closing: false, first: get("--game").and_then(|s| s.parse().ok()).unwrap_or(0), job: None, start: now, told: 0, keys: get("--keys").iter().flat_map(|s| s.split_whitespace()).filter_map(|s| { let (t, k) = s.split_once(':')?; Some((t.parse().ok()?, match k { "u" => Key::Up, "d" => Key::Down, "a" => Key::Enter, "b" => Key::Back, "x" => Key::Erase, "l" => Key::Left, "r" => Key::Right, "y" => Key::Options, "h" => Key::Guide, _ => return None })) }).collect(),
         button: None, back: None, over: None, loud: now, seen: now, next: None, leave: None }; // --keys "5:d 6:a 1003:h": test key presses at those seconds, from 1000 on counted from the game's first picture
     if let (true, Some(p)) = (hidden, get("--drop")) { for p in p.split('|') { app.dropped(p.into()); } }

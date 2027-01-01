@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.7.1 (January 1, 2027)
+- Desktop shortcuts also work while Crossbar is already open. A game that is running is not closed.
+
 ## 1.7.0 (January 1, 2027)
 - Desktop Shortcut: press Y on a game to put a shortcut on the Windows desktop that starts it right away.
 
