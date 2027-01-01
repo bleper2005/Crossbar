@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.0 (January 1, 2027)
+- Automatic save backups: after each game, Crossbar keeps a copy of every save that changed. The newest 8 stay. Press Y on a save, then Restore a Backup. You can turn this off in Settings.
+
 ## 1.3.0 (January 1, 2027)
 - Favorites: press Y on a game, then Add to Favorites. They come first in the list.
 - Order of Games in Settings: last played, name or time played.

@@ -46,6 +46,8 @@ There are no games here and no help with getting them. Use copies of discs you o
 
 Before Crossbar replaces or deletes a save, it puts a copy into `Save backups`. Every copy is read back and compared.
 
+After each game, Crossbar also keeps a copy of every save that changed, and the newest 8 of them stay. To get one back, press **Y** on the save, then **Restore a Backup**. You can turn this off in the settings.
+
 ## Updates
 
 Crossbar looks for a new release on this page when it starts. It checks the SHA-256 of every file and puts it in at the next start. The old version stays next to it as `.old`. Nothing about you or your games is sent.

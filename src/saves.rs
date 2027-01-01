@@ -112,11 +112,18 @@ fn swap(new: &Path, to: &Path) -> std::io::Result<()> {
     rename(to, &old)?; if let Err(e) = rename(new, to) { let _ = rename(&old, to); return Err(e); } let _ = remove(&old); Ok(())
 }
 /// A copy in "Save backups". Gives back false when this version is already there.
-fn backup(at: &Places, game: &str, save: &Path, header: &Path, id: u32) -> Result<bool, Trouble> {
+fn backup(at: &Places, game: &str, save: &Path, header: &Path, id: u32) -> Result<bool, Trouble> { backup_as(at, game, save, header, id, "") }
+fn backup_as(at: &Places, game: &str, save: &Path, header: &Path, id: u32, mark: &str) -> Result<bool, Trouble> {
     if backups_of(at, &Mine { path: save.into(), id, game: game.into() }).iter().any(|b| same(save, &b.1)) { return Ok(false); }
-    let t = crate::menu::date(unix(SystemTime::now()), true).replace('/', "-").replace("  ", " ").replace(':', "."); let base = at.backups().join(tidy(game)); let mut dir = base.join(&t); let mut i = 2; while dir.exists() { dir = base.join(format!("{t} ({i})")); i += 1; }
+    let t = crate::menu::date(unix(SystemTime::now()), true).replace('/', "-").replace("  ", " ").replace(':', ".") + mark; let base = at.backups().join(tidy(game)); let mut dir = base.join(&t); let mut i = 2; while dir.exists() { dir = base.join(format!("{t} ({i})")); i += 1; }
     let to = dir.join(stem(save)); let r = (|| -> std::io::Result<()> { fs::create_dir_all(&dir)?; copy_all(save, &to)?; if header.is_file() { copy_all(header, &beside(&to))?; } Ok(()) })(); if r.is_ok() && same(save, &to) { return Ok(true); }
     let _ = fs::remove_dir_all(&dir); r?; failed("The backup copy is not identical, please try again.")
+}
+const AUTO: &str = " automatic";
+/// After a game: a copy if the save changed. Only the newest automatic ones stay, the user's own backups are never removed.
+pub fn automatic(at: &Places, s: &Mine, most: usize) -> Result<bool, Trouble> {
+    if !s.path.is_dir() || !backup_as(at, &s.game, &s.path, &header_of(&s.path), s.id, AUTO)? { return Ok(false); }
+    for (_, p) in backups_of(at, s).into_iter().filter(|b| b.0.contains(AUTO)).skip(most) { let Some(d) = p.parent() else { continue }; remove(&p)?; let _ = remove(&beside(&p)); let _ = fs::remove_dir(d); } Ok(true)
 }
 /// Console files go to a folder that mirrors the USB drive, so they can be put back in the same place.
 fn keep(at: &Places, p: &Path) -> Result<bool, Trouble> {
@@ -190,6 +197,12 @@ mod tests {
     fn save(b: &Bench, text: &[u8], when: u64) -> Mine { let p = b.at.me.join("41560817/00000001/savegame.svg"); fs::create_dir_all(&p).unwrap(); write(&p.join("savegame.svg"), text, Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(when))).unwrap(); let h = header_of(&p); fs::create_dir_all(h.parent().unwrap()).unwrap(); fs::write(h, stfs::header_for(&stfs::tests::package(&[("a", b"1")], 0x41560817, false), 1, "savegame.svg")).unwrap(); Mine { path: p, id: 0x41560817, game: "Game: One".into() } }
     fn text(m: &Mine) -> Vec<u8> { fs::read(m.path.join("savegame.svg")).unwrap() }
     fn console(b: &Bench, text: &[u8]) -> PathBuf { let p = b.stick.join("Content/EB18000000000001/41560817/00000001/savegame.svg"); fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(&p, stfs::tests::package(&[("savegame.svg", text)], 0x41560817, true)).unwrap(); p }
+    #[test] fn automatic_backups() {
+        let b = bench("auto"); let m = save(&b, b"0", 1_700_000_000); assert!(run(&b.at, &Job::Backup(m.clone()), false).is_ok()); assert!(!automatic(&b.at, &m, 3).unwrap(), "the same version is not kept twice");
+        for i in 1..=5u64 { save(&b, format!("{i}").as_bytes(), 1_700_000_000 + i * 60); std::thread::sleep(std::time::Duration::from_millis(1100)); assert!(automatic(&b.at, &m, 3).unwrap()); assert!(!automatic(&b.at, &m, 3).unwrap()); }
+        let l = backups_of(&b.at, &m); let t: Vec<Vec<u8>> = l.iter().map(|x| fs::read(x.1.join("savegame.svg")).unwrap()).collect(); assert_eq!(t, [b"5", b"4", b"3", b"0"], "{l:?}"); assert!(!l[3].0.contains(AUTO)); assert_eq!(text(&m), b"5");
+        assert_eq!(dirs(&dirs(&b.at.backups())[0]).len(), 4, "no empty folders stay");
+    }
     #[test] fn there_and_back() {
         let b = bench("a"); let m = save(&b, b"first", 1_700_000_000); assert!(run(&b.at, &Job::ToUsb(m.clone(), None, false), false).unwrap().starts_with("Copied")); assert!(run(&b.at, &Job::ToUsb(m.clone(), None, false), false).unwrap().contains("already"));
         save(&b, b"second", 1_700_000_500); let u = scan(&b.at, &[]); assert_eq!(u.saves.len(), 1); let s = u.saves[0].clone(); assert_eq!((s.id, s.when, s.console, s.game.as_str()), (0x41560817, 1_700_000_000, false, "Game  One"));
