@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.7.0 (January 1, 2027)
+- Desktop Shortcut: press Y on a game to put a shortcut on the Windows desktop that starts it right away.
+
 ## 1.6.0 (January 1, 2027)
 - Play Time in the profile lists your games by how long you played them.
 - All Pictures in the profile shows the pictures from all games.

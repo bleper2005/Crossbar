@@ -88,7 +88,7 @@ pub fn backups_of(at: &Places, s: &Mine) -> Vec<(String, PathBuf)> {
 }
 
 // ---- copying ----
-fn tidy(s: &str) -> String { let s: String = s.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect(); s.trim().trim_end_matches('.').to_string() }
+pub fn tidy(s: &str) -> String { let s: String = s.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect(); s.trim().trim_end_matches('.').to_string() }
 fn write(p: &Path, b: &[u8], when: Option<SystemTime>) -> std::io::Result<()> { let mut f = File::create(p)?; f.write_all(b)?; if let Some(t) = when { let _ = f.set_modified(t); } f.sync_all()?; drop(f); if fs::read(p)? == b { Ok(()) } else { Err(std::io::Error::other("The copy is not identical, please try again")) } }
 fn copy_all(a: &Path, b: &Path) -> std::io::Result<()> { if a.is_dir() { fs::create_dir_all(b)?; for e in fs::read_dir(a)? { let e = e?; copy_all(&e.path(), &b.join(e.file_name()))?; } Ok(()) } else { write(b, &fs::read(a)?, fs::metadata(a)?.modified().ok()) } }
 /// The same files with the same contents, in both directions.

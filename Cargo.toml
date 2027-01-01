@@ -1,6 +1,6 @@
 [package]
 name = "crossbar"
-version = "1.6.0"
+version = "1.7.0"
 edition = "2024"
 
 [dependencies]
@@ -18,6 +18,7 @@ sha1 = "0.11.0"
 sha2 = "0.11.0"
 ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
 wgpu = "31.0.1"
+windows = { version = "0.62.2", default-features = false, features = ["std", "Win32_UI_Shell", "Win32_System_Com", "Win32_Storage_FileSystem"] }
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_XboxController", "Win32_System_JobObjects", "Win32_System_IO", "Win32_System_Ioctl", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_System_Time", "Win32_Security", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Registry"] }
 winit = "0.30.13"
 zune-jpeg = "0.5.19"

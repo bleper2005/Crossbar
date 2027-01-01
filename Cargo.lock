@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "crossbar"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -461,6 +461,7 @@ dependencies = [
  "sha2",
  "ureq",
  "wgpu",
+ "windows",
  "windows-sys 0.101.0",
  "winit",
  "winresource",

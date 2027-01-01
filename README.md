@@ -14,6 +14,7 @@ A console style menu for playing your own Xbox 360 games on a Windows PC. You co
 - **Your own games:** put `.iso` files into the `Games` folder, pick files and folders from any drive in the menu, or drop them onto the window
 - **USB drives:** loads games that a 360 installed on a USB drive, and copies, moves, backs up and deletes saves in both directions
 - **Settings for each game** (Y, then **Game Settings**): resolution, smooth edges, sharpening, distant ground, picture shape and vibration. They are used from the next start of that game.
+- **Desktop shortcuts** for single games, with their cover as the icon
 - **Favorites and order:** put the games you like first, and sort the rest by last played, name or time played
 - **Pictures:** take one in the Guide, look at them in the menu, and use them as covers or backgrounds. Your own covers go into the `Covers` folder.
 - **Automatic updates:** new versions, and better settings for single games as they are found. You can turn this off.
