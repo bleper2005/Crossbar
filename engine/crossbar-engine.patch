@@ -1,0 +1,2389 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a57d605..cdd0523 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -197,7 +197,7 @@ if(MSVC)
+   string(REPLACE "/Ob2" "/Ob3" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+   # Link-time optimization (whole program optimization)
+   add_compile_options($<$<CONFIG:Release>:/GL>)
+-  add_link_options($<$<CONFIG:Release>:/LTCG>)
++  add_link_options($<$<CONFIG:Release>:/LTCG:INCREMENTAL>)
+   set(CMAKE_STATIC_LINKER_FLAGS_RELEASE "${CMAKE_STATIC_LINKER_FLAGS_RELEASE} /LTCG")
+ 
+ else()
+diff --git a/src/xenia/apu/audio_system.cc b/src/xenia/apu/audio_system.cc
+index 120a60b..2ce578b 100644
+--- a/src/xenia/apu/audio_system.cc
++++ b/src/xenia/apu/audio_system.cc
+@@ -16,6 +16,7 @@
+ #include "xenia/apu/nop_audio_driver.h"
+ #include "xenia/apu/xma_decoder.h"
+ #include "xenia/base/assert.h"
++#include "xenia/base/pause_gate.h"
+ #include "xenia/base/byte_stream.h"
+ #include "xenia/base/clock.h"
+ #include "xenia/base/logging.h"
+@@ -104,6 +105,7 @@ void AudioSystem::WorkerThreadMain() {
+   // a host output slot is free, otherwise it is dropped (the host queue
+   // is full, so it is already well buffered).
+   while (worker_running_) {
++    xe::pause_gate::Wait();
+     const double now = static_cast<double>(
+         std::chrono::duration_cast<std::chrono::microseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+diff --git a/src/xenia/base/clock.cc b/src/xenia/base/clock.cc
+index cd9e236..e7c2a69 100644
+--- a/src/xenia/base/clock.cc
++++ b/src/xenia/base/clock.cc
+@@ -13,6 +13,7 @@
+ 
+ #include "xenia/base/assert.h"
+ #include "xenia/base/math.h"
++#include "xenia/base/pause_gate.h"
+ #include "xenia/base/mutex.h"
+ 
+ #if defined(_WIN32)
+@@ -102,6 +103,11 @@ uint64_t UpdateGuestClock() {
+ 
+   std::unique_lock<tick_mutex_type> lock(tick_mutex_, std::defer_lock);
+   if (lock.try_lock()) {
++    if (pause_gate::closed.load(std::memory_order_relaxed)) {
++      // No time passes for the game while the host holds it.
++      last_host_tick_count_ = host_tick_count;
++      return last_guest_tick_count_;
++    }
+     // Translate host tick count to guest tick count.
+     uint64_t host_tick_delta = host_tick_count > last_host_tick_count_
+                                    ? host_tick_count - last_host_tick_count_
+diff --git a/src/xenia/base/pause_gate.h b/src/xenia/base/pause_gate.h
+new file mode 100644
+index 0000000..ef63d39
+--- /dev/null
++++ b/src/xenia/base/pause_gate.h
+@@ -0,0 +1,38 @@
++#ifndef XENIA_BASE_PAUSE_GATE_H_
++#define XENIA_BASE_PAUSE_GATE_H_
++
++#include <atomic>
++#include <condition_variable>
++#include <mutex>
++
++// XeniaSmooth: holds the game while the host program shows its own menu.
++// Threads are never suspended from outside. They wait here by themselves, in
++// places where they hold no lock: when a frame is shown, when the controller
++// is read and before the next piece of sound.
++namespace xe::pause_gate {
++
++inline std::atomic<bool> closed{false};
++// The host asks for the cheat menu.
++inline std::atomic<bool> want_cheats{false};
++inline std::mutex mutex;
++inline std::condition_variable changed;
++
++inline void Set(bool hold) {
++  {
++    std::lock_guard<std::mutex> lock(mutex);
++    closed = hold;
++  }
++  changed.notify_all();
++}
++
++inline void Wait() {
++  if (!closed.load(std::memory_order_relaxed)) {
++    return;
++  }
++  std::unique_lock<std::mutex> lock(mutex);
++  changed.wait(lock, [] { return !closed.load(); });
++}
++
++}  // namespace xe::pause_gate
++
++#endif  // XENIA_BASE_PAUSE_GATE_H_
+diff --git a/src/xenia/base/smooth_stats.h b/src/xenia/base/smooth_stats.h
+new file mode 100644
+index 0000000..641fcad
+--- /dev/null
++++ b/src/xenia/base/smooth_stats.h
+@@ -0,0 +1,44 @@
++#ifndef XENIA_BASE_SMOOTH_STATS_H_
++#define XENIA_BASE_SMOOTH_STATS_H_
++
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++
++// Time spent since the last frame in work that can hold up a frame, for the
++// test_log_frames log.
++namespace xe::smooth {
++
++struct Stat {
++  std::atomic<uint64_t> ns{0};
++  std::atomic<uint32_t> count{0};
++};
++inline Stat jit, texture_load, upload, pipeline, gpu_wait;
++
++// Drawing in the current frame, only touched by the GPU command thread.
++struct Drawing {
++  uint32_t draws, failed, not_ready, indices, buffers, buffer_dwords, recycled, created;
++};
++inline Drawing drawing;
++
++class Timer {
++ public:
++  explicit Timer(Stat& stat)
++      : stat_(stat), start_(std::chrono::steady_clock::now()) {}
++  ~Timer() {
++    stat_.ns.fetch_add(
++        uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                     std::chrono::steady_clock::now() - start_)
++                     .count()),
++        std::memory_order_relaxed);
++    stat_.count.fetch_add(1, std::memory_order_relaxed);
++  }
++
++ private:
++  Stat& stat_;
++  std::chrono::steady_clock::time_point start_;
++};
++
++}  // namespace xe::smooth
++
++#endif  // XENIA_BASE_SMOOTH_STATS_H_
+diff --git a/src/xenia/cpu/processor.cc b/src/xenia/cpu/processor.cc
+index e2e67b2..3e94b3d 100644
+--- a/src/xenia/cpu/processor.cc
++++ b/src/xenia/cpu/processor.cc
+@@ -9,6 +9,7 @@
+ 
+ #include "xenia/cpu/processor.h"
+ 
++#include "xenia/base/smooth_stats.h"
+ #include "xenia/base/assert.h"
+ #include "xenia/base/atomic.h"
+ #include "xenia/base/byte_order.h"
+@@ -367,6 +368,7 @@ bool Processor::DemandFunction(Function* function) {
+   if (symbol_status == Symbol::Status::kNew) {
+     // Symbol is undefined, so define now.
+     assert_true(function->is_guest());
++    xe::smooth::Timer smooth_timer(xe::smooth::jit);
+     if (!frontend_->DefineFunction(static_cast<GuestFunction*>(function),
+                                    debug_info_flags_)) {
+       function->set_status(Symbol::Status::kFailed);
+diff --git a/src/xenia/emulator.cc b/src/xenia/emulator.cc
+index 1ff5e5f..0eef213 100644
+--- a/src/xenia/emulator.cc
++++ b/src/xenia/emulator.cc
+@@ -44,7 +44,9 @@
+ #include "xenia/kernel/title_id_utils.h"
+ #include "xenia/kernel/user_module.h"
+ #include "xenia/kernel/xam/achievement_manager.h"
++#include "xenia/kernel/xam/profile_manager.h"
+ #include "xenia/kernel/xam/xam_module.h"
++#include "xenia/kernel/xam/xam_state.h"
+ #include "xenia/kernel/xam/xam_ui.h"
+ #include "xenia/kernel/xam/xdbf/spa_info.h"
+ #include "xenia/kernel/xbdm/xbdm_module.h"
+@@ -72,6 +74,16 @@
+ #include "xenia/cpu/backend/a64/a64_backend.h"
+ #endif  // XE_ARCH
+ 
++DEFINE_string(first_profile_name, "",
++              "If there is no profile at all, create one with this gamertag and "
++              "sign it in before the game starts.",
++              "Profiles");
++DEFINE_bool(finish_saved_shaders_first, true,
++            "Prepare all saved shaders before the game starts, instead of "
++            "while it is loading. The first start takes longer, but nothing is "
++            "missing on the screen and the game loads undisturbed.",
++            "GPU");
++
+ DEFINE_double(time_scalar, 1.0,
+               "Scalar used to speed or slow time (1x, 2x, 1/2x, etc).",
+               "General");
+@@ -1831,6 +1843,17 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
+     game_config_load_callback_loop_next_index_ = SIZE_MAX;
+   }
+ 
++  if (!cvars::first_profile_name.empty()) {
++    auto profiles = kernel_state_->xam_state()->profile_manager();
++    if (!profiles->GetAccountCount() &&
++        kernel::xam::ProfileManager::IsGamertagValid(
++            cvars::first_profile_name)) {
++      bool created =
++          profiles->CreateProfile(cvars::first_profile_name, true, false);
++      XELOGI("Smooth: first profile {}", created ? "created" : "NOT created");
++    }
++  }
++
+   X_RESULT result = kernel_state_->ApplyTitleUpdate(module);
+   if (XFAILED(result)) {
+     XELOGE("Failed to apply title update! Cannot run module {}", path);
+@@ -2020,7 +2043,7 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
+   if (graphics_system_) {
+     on_shader_storage_initialization(true);
+     graphics_system_->InitializeShaderStorage(
+-        cache_root_, title_id_.value(), false,
++        cache_root_, title_id_.value(), cvars::finish_saved_shaders_first,
+         [this]() { on_shader_storage_initialization(false); });
+   }
+ 
+diff --git a/src/xenia/gpu/command_processor.cc b/src/xenia/gpu/command_processor.cc
+index 9c6371e..6a857db 100644
+--- a/src/xenia/gpu/command_processor.cc
++++ b/src/xenia/gpu/command_processor.cc
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ 
+ #include "third_party/fmt/include/fmt/format.h"
++#include "xenia/base/smooth_stats.h"
+ #include "xenia/base/byte_stream.h"
+ #include "xenia/base/clock.h"
+ #include "xenia/base/cvar.h"
+diff --git a/src/xenia/gpu/d3d12/d3d12_command_processor.cc b/src/xenia/gpu/d3d12/d3d12_command_processor.cc
+index 8c7c1af..c5be952 100644
+--- a/src/xenia/gpu/d3d12/d3d12_command_processor.cc
++++ b/src/xenia/gpu/d3d12/d3d12_command_processor.cc
+@@ -19,6 +19,7 @@
+ #include "xenia/base/logging.h"
+ #include "xenia/base/math.h"
+ #include "xenia/base/profiling.h"
++#include "xenia/base/smooth_stats.h"
+ #include "xenia/emulator.h"
+ #include "xenia/gpu/d3d12/d3d12_graphics_system.h"
+ #include "xenia/gpu/d3d12/d3d12_shader.h"
+@@ -31,6 +32,7 @@
+ #include "xenia/kernel/kernel_state.h"
+ #include "xenia/ui/d3d12/d3d12_presenter.h"
+ #include "xenia/ui/d3d12/d3d12_util.h"
++#include <utility>
+ 
+ DEFINE_bool(d3d12_bindless, true,
+             "Use bindless resources where available - may improve performance, "
+@@ -42,6 +44,26 @@ DEFINE_bool(d3d12_submit_on_primary_buffer_end, true,
+             "possible to submit immediately to try to reduce frame latency.",
+             "D3D12");
+ 
++DEFINE_bool(d3d12_avoid_frame_overlap, true,
++            "Don't let the GPU start a frame before it has finished the "
++            "previous one. Fixes objects flashing with wrong textures and GPU "
++            "hangs in some games (such as Call of Duty: Black Ops).",
++            "D3D12");
++DEFINE_int32(d3d12_submit_draw_count, 600,
++             "Submit work to the GPU after this many draws so it can start "
++             "earlier, 0 to only submit at the usual points.",
++             "D3D12");
++
++DEFINE_bool(smooth_complete_pictures, true,
++            "When many objects of a picture can't be drawn yet because their "
++            "shaders are new, wait for the shaders and keep showing the "
++            "previous picture, instead of showing black objects.",
++            "D3D12");
++
++DEFINE_transient_bool(test_log_frames, false,
++                      "For automated tests: log the time every frame took.",
++                      "GPU");
++
+ DECLARE_bool(clear_memory_page_state);
+ DECLARE_bool(readback_resolve_half_pixel_offset);
+ 
+@@ -2253,9 +2275,62 @@ void D3D12CommandProcessor::OnGammaRampPWLValueWritten() {
+ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
+                                       uint32_t frontbuffer_width,
+                                       uint32_t frontbuffer_height) {
++  if (cvars::test_log_frames) {
++    static auto last_swap = std::chrono::steady_clock::now();
++    auto this_swap = std::chrono::steady_clock::now();
++    auto take = [](xe::smooth::Stat& stat) {
++      uint32_t count = stat.count.exchange(0, std::memory_order_relaxed);
++      return std::make_pair(
++          double(stat.ns.exchange(0, std::memory_order_relaxed)) / 1e6, count);
++    };
++    auto jit = take(xe::smooth::jit), tex = take(xe::smooth::texture_load),
++         up = take(xe::smooth::upload), pipe = take(xe::smooth::pipeline),
++         wait = take(xe::smooth::gpu_wait);
++    XELOGI(
++        "Smooth: frame {:.1f} ms | code {:.1f}/{} tex {:.1f}/{} up {:.1f}/{} "
++        "pipe {:.1f}/{} | at {} draws {} failed {} notready {} indices {} "
++        "buffers {} dwords {} gpuwait {:.1f}/{} recycled {} created {}",
++        std::chrono::duration<double, std::milli>(this_swap - last_swap)
++            .count(),
++        jit.first, jit.second, tex.first, tex.second, up.first, up.second,
++        pipe.first, pipe.second,
++        std::chrono::duration_cast<std::chrono::milliseconds>(
++            std::chrono::system_clock::now().time_since_epoch())
++            .count(),
++        xe::smooth::drawing.draws, xe::smooth::drawing.failed,
++        xe::smooth::drawing.not_ready, xe::smooth::drawing.indices,
++        xe::smooth::drawing.buffers, xe::smooth::drawing.buffer_dwords,
++        wait.first, wait.second, xe::smooth::drawing.recycled,
++        xe::smooth::drawing.created);
++    xe::smooth::drawing = {};
++    last_swap = this_swap;
++  }
+   SCOPE_profile_cpu_f("gpu");
+   EndZPDFrame();
+ 
++  // Much of this picture is missing: make its shaders now and don't show it.
++  // Not for too long in a row, in case the game needs new ones all the time.
++  bool keep_previous_picture = false;
++  const uint32_t picture_draws = std::exchange(picture_draws_, 0);
++  const uint32_t picture_draws_missing =
++      std::exchange(picture_draws_missing_, 0);
++  if (cvars::async_shader_compilation && cvars::smooth_complete_pictures &&
++      (picture_draws_missing >= 100 ||
++       (picture_draws_missing >= 12 &&
++        picture_draws_missing * 10 >= picture_draws)) &&
++      pictures_kept_ms_ < 12000) {
++    const auto keep_start = std::chrono::steady_clock::now();
++    // Even if some are still left, the next picture goes on with them.
++    keep_previous_picture = true;
++    pipeline_cache_->FinishAllPipelines(std::chrono::milliseconds(2000));
++    pictures_kept_ms_ +=
++        uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
++                     std::chrono::steady_clock::now() - keep_start)
++                     .count());
++  } else if (!picture_draws_missing) {
++    pictures_kept_ms_ = 0;
++  }
++
+   ui::Presenter* presenter = graphics_system_->presenter();
+   if (!presenter) {
+     return;
+@@ -2279,6 +2354,7 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
+ 
+   auto aspect = graphics_system_->GetScaledAspectRatio();
+ 
++  if (!keep_previous_picture) {
+   presenter->RefreshGuestOutput(
+       uint32_t(swap_texture_desc.Width), uint32_t(swap_texture_desc.Height),
+       aspect.first, aspect.second,
+@@ -2596,6 +2672,7 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
+         EndSubmission(true);
+         return true;
+       });
++  }
+ 
+   // End the frame even if did not present for any reason (the image refresher
+   // was not called), to prevent leaking per-frame resources.
+@@ -2645,6 +2722,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
+     return IssueCopy();
+   }
+ 
++  ++picture_draws_;
+   if (regs.Get<reg::RB_SURFACE_INFO>().surface_pitch == 0) {
+     // Doesn't actually draw.
+     // TODO(Triang3l): Do something so memexport still works in this case maybe?
+@@ -2734,6 +2812,12 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
+     }
+   }
+ 
++  if (cvars::d3d12_submit_draw_count > 0 && submission_open_ &&
++      ++submission_draw_count_ >= uint32_t(cvars::d3d12_submit_draw_count) &&
++      CanEndSubmissionImmediately()) {
++    EndSubmission(false);
++  }
++
+   if (!BeginSubmission(true)) {
+     return false;
+   }
+@@ -2855,10 +2939,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
+     // so wait for the pipeline.
+     if (pipeline_cache_->IsPipelineCreationPendingByHandle(pipeline_handle) &&
+         (memexport_used || draw_util::IsAsyncPipelineWaitNeededForDraw(regs))) {
+-      do {
+-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+-      } while (
+-          pipeline_cache_->IsPipelineCreationPendingByHandle(pipeline_handle));
++      pipeline_cache_->FinishPipelineNow(pipeline_handle);
+     }
+ 
+     if (zpd_hybrid &&
+@@ -2881,6 +2962,10 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
+       }
+     }
+     if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
++      ++xe::smooth::drawing.not_ready;
++      if (pipeline_cache_->IsPipelineCreationPendingByHandle(pipeline_handle)) {
++        ++picture_draws_missing_;
++      }
+       XELOGGPU(
+           "Skipping draw - pipeline not ready: VS {:016X} mod {:016X}, PS "
+           "{:016X} mod {:016X}",
+@@ -3817,6 +3902,7 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
+ 
+   if (!submission_open_) {
+     submission_open_ = true;
++    submission_draw_count_ = 0;
+ 
+     // Start a new deferred command list - will submit it to the real one in the
+     // end of the submission (when async pipeline creation requests are
+@@ -3997,6 +4083,13 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
+     deferred_command_list_.Execute(command_list_, command_list_1_,
+                                    command_list_2_);
+     command_list_->Close();
++    if (cvars::d3d12_avoid_frame_overlap) {
++      // Everything until here can be done in parallel with the previous frame.
++      xe::smooth::Timer smooth_timer(xe::smooth::gpu_wait);
++      completion_timeline_->AwaitSubmissionAndUpdateCompleted(
++          closed_frame_submissions_[(frame_current_ + kQueueFrames - 1) %
++                                    kQueueFrames]);
++    }
+     ID3D12CommandList* execute_command_lists[] = {command_list_};
+     direct_queue->ExecuteCommandLists(1, execute_command_lists);
+     command_allocator_writable_first_->last_usage_submission =
+diff --git a/src/xenia/gpu/d3d12/d3d12_command_processor.h b/src/xenia/gpu/d3d12/d3d12_command_processor.h
+index 075a2b8..26fefbf 100644
+--- a/src/xenia/gpu/d3d12/d3d12_command_processor.h
++++ b/src/xenia/gpu/d3d12/d3d12_command_processor.h
+@@ -879,6 +879,14 @@ class D3D12CommandProcessor final : public CommandProcessor {
+   ConstantBufferBinding cbuffer_binding_descriptor_indices_vertex_;
+   ConstantBufferBinding cbuffer_binding_descriptor_indices_pixel_;
+ 
++  // Draws in the open submission, for d3d12_submit_draw_count.
++  uint32_t submission_draw_count_ = 0;
++  // Of the picture being drawn, and for how long in a row pictures weren't
++  // shown because too much was missing.
++  uint32_t picture_draws_ = 0;
++  uint32_t picture_draws_missing_ = 0;
++  uint32_t pictures_kept_ms_ = 0;
++
+   // Whether the latest shared memory and EDRAM buffer binding contains the
+   // shared memory UAV rather than the SRV.
+   // Separate descriptor tables for the SRV and the UAV, even though only one is
+diff --git a/src/xenia/gpu/d3d12/d3d12_shared_memory.cc b/src/xenia/gpu/d3d12/d3d12_shared_memory.cc
+index 4a10c3e..816d0b6 100644
+--- a/src/xenia/gpu/d3d12/d3d12_shared_memory.cc
++++ b/src/xenia/gpu/d3d12/d3d12_shared_memory.cc
+@@ -14,6 +14,7 @@
+ #include "xenia/base/assert.h"
+ #include "xenia/base/cvar.h"
+ #include "xenia/base/logging.h"
++#include "xenia/base/smooth_stats.h"
+ #include "xenia/base/math.h"
+ #include "xenia/gpu/d3d12/d3d12_command_processor.h"
+ #include "xenia/ui/d3d12/d3d12_util.h"
+@@ -317,6 +318,7 @@ bool D3D12SharedMemory::UploadRanges(
+   if (!num_upload_page_ranges) {
+     return true;
+   }
++  xe::smooth::Timer smooth_timer(xe::smooth::upload);
+   CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATE_COPY_DEST);
+   command_processor_.SubmitBarriers();
+   auto& command_list = command_processor_.GetDeferredCommandList();
+diff --git a/src/xenia/gpu/d3d12/d3d12_texture_cache.cc b/src/xenia/gpu/d3d12/d3d12_texture_cache.cc
+index bbcdf62..2c4a30b 100644
+--- a/src/xenia/gpu/d3d12/d3d12_texture_cache.cc
++++ b/src/xenia/gpu/d3d12/d3d12_texture_cache.cc
+@@ -17,6 +17,7 @@
+ #include "xenia/base/assert.h"
+ #include "xenia/base/logging.h"
+ #include "xenia/base/math.h"
++#include "xenia/base/smooth_stats.h"
+ #include "xenia/base/profiling.h"
+ #include "xenia/gpu/d3d12/d3d12_command_processor.h"
+ #include "xenia/gpu/d3d12/d3d12_shared_memory.h"
+@@ -27,6 +28,11 @@
+ #include "xenia/ui/d3d12/d3d12_upload_buffer_pool.h"
+ #include "xenia/ui/d3d12/d3d12_util.h"
+ 
++DEFINE_bool(d3d12_recycle_textures, true,
++            "Reuse the memory of old textures for new ones of the same size "
++            "and format instead of allocating it every time.",
++            "D3D12");
++
+ namespace xe {
+ namespace gpu {
+ namespace d3d12 {
+@@ -1292,6 +1298,46 @@ D3D12TextureCache::D3D12Texture::~D3D12Texture() {
+   for (const auto& descriptor_pair : srv_descriptors_) {
+     d3d12_texture_cache.ReleaseTextureDescriptor(descriptor_pair.second);
+   }
++  d3d12_texture_cache.RecycleResource(std::move(resource_), resource_state_,
++                                      GetHostMemoryUsage());
++}
++
++void D3D12TextureCache::RecycleResource(
++    Microsoft::WRL::ComPtr<ID3D12Resource>&& resource,
++    D3D12_RESOURCE_STATES state, uint64_t size) {
++  if (!cvars::d3d12_recycle_textures || !resource) {
++    return;
++  }
++  D3D12_RESOURCE_DESC desc = resource->GetDesc();
++  recycled_resources_size_ += size;
++  recycled_resources_.push_back({desc, std::move(resource), state, size});
++  while (recycled_resources_size_ > kMaxRecycledResourcesSize) {
++    recycled_resources_size_ -= recycled_resources_.front().size;
++    recycled_resources_.pop_front();
++  }
++}
++
++bool D3D12TextureCache::TakeRecycledResource(
++    const D3D12_RESOURCE_DESC& desc,
++    Microsoft::WRL::ComPtr<ID3D12Resource>& resource_out,
++    D3D12_RESOURCE_STATES& state_out) {
++  for (auto it = recycled_resources_.begin(); it != recycled_resources_.end();
++       ++it) {
++    const D3D12_RESOURCE_DESC& other = it->desc;
++    if (other.Width == desc.Width && other.Height == desc.Height &&
++        other.Format == desc.Format && other.MipLevels == desc.MipLevels &&
++        other.DepthOrArraySize == desc.DepthOrArraySize &&
++        other.Dimension == desc.Dimension && other.Flags == desc.Flags) {
++      resource_out = std::move(it->resource);
++      state_out = it->state;
++      recycled_resources_size_ -= it->size;
++      recycled_resources_.erase(it);
++      ++xe::smooth::drawing.recycled;
++      return true;
++    }
++  }
++  ++xe::smooth::drawing.created;
++  return false;
+ }
+ 
+ bool D3D12TextureCache::IsDecompressionNeeded(xenos::TextureFormat format,
+@@ -1417,7 +1463,8 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(
+   // Assuming untiling will be the next operation.
+   D3D12_RESOURCE_STATES resource_state = D3D12_RESOURCE_STATE_COPY_DEST;
+   Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+-  if (FAILED(device->CreateCommittedResource(
++  if (!TakeRecycledResource(desc, resource, resource_state) &&
++      FAILED(device->CreateCommittedResource(
+           &ui::d3d12::util::kHeapPropertiesDefault,
+           provider.GetHeapFlagCreateNotZeroed(), &desc, resource_state, nullptr,
+           IID_PPV_ARGS(&resource)))) {
+@@ -1430,6 +1477,7 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(
+ bool D3D12TextureCache::LoadTextureDataFromResidentMemoryImpl(Texture& texture,
+                                                               bool load_base,
+                                                               bool load_mips) {
++  xe::smooth::Timer smooth_timer(xe::smooth::texture_load);
+   D3D12Texture& d3d12_texture = static_cast<D3D12Texture&>(texture);
+   TextureKey texture_key = d3d12_texture.key();
+ 
+diff --git a/src/xenia/gpu/d3d12/d3d12_texture_cache.h b/src/xenia/gpu/d3d12/d3d12_texture_cache.h
+index b8ad9f6..7952d2d 100644
+--- a/src/xenia/gpu/d3d12/d3d12_texture_cache.h
++++ b/src/xenia/gpu/d3d12/d3d12_texture_cache.h
+@@ -11,6 +11,7 @@
+ #define XENIA_GPU_D3D12_D3D12_TEXTURE_CACHE_H_
+ 
+ #include <array>
++#include <deque>
+ #include <functional>
+ #include <memory>
+ #include <unordered_map>
+@@ -634,6 +635,22 @@ class D3D12TextureCache final : public TextureCache {
+         srv_descriptors_;
+   };
+ 
++  // Resources of destroyed textures no longer used by the GPU, oldest first.
++  struct RecycledResource {
++    D3D12_RESOURCE_DESC desc;
++    Microsoft::WRL::ComPtr<ID3D12Resource> resource;
++    D3D12_RESOURCE_STATES state;
++    uint64_t size;
++  };
++  static constexpr uint64_t kMaxRecycledResourcesSize = uint64_t(192) << 20;
++  std::deque<RecycledResource> recycled_resources_;
++  uint64_t recycled_resources_size_ = 0;
++  void RecycleResource(Microsoft::WRL::ComPtr<ID3D12Resource>&& resource,
++                       D3D12_RESOURCE_STATES state, uint64_t size);
++  bool TakeRecycledResource(const D3D12_RESOURCE_DESC& desc,
++                            Microsoft::WRL::ComPtr<ID3D12Resource>& resource_out,
++                            D3D12_RESOURCE_STATES& state_out);
++
+   static constexpr uint32_t kSRVDescriptorCachePageSize = 65536;
+ 
+   struct SRVDescriptorCachePage {
+diff --git a/src/xenia/gpu/d3d12/pipeline_cache.cc b/src/xenia/gpu/d3d12/pipeline_cache.cc
+index ace898c..8c4a9e5 100644
+--- a/src/xenia/gpu/d3d12/pipeline_cache.cc
++++ b/src/xenia/gpu/d3d12/pipeline_cache.cc
+@@ -9,12 +9,15 @@
+ 
+ #include "xenia/gpu/d3d12/pipeline_cache.h"
+ 
++#include <chrono>
+ #include <cmath>
+ #include <cstring>
+ #include <thread>
++#include <vector>
+ 
+ #include "third_party/dxbc/DXBCChecksum.h"
+ #include "third_party/fmt/include/fmt/format.h"
++#include "xenia/base/smooth_stats.h"
+ #include "xenia/base/assert.h"
+ #include "xenia/base/byte_order.h"
+ #include "xenia/base/clock.h"
+@@ -59,6 +62,13 @@ DEFINE_bool(d3d12_tessellation_wireframe, false,
+             "Display tessellated surfaces as wireframe for debugging.",
+             "D3D12");
+ 
++DEFINE_bool(
++    smooth_shader_creation, true,
++    "Keep shader creation from slowing the game down: fewer background threads "
++    "with a lower priority, and shaders a draw can't go without are created "
++    "immediately. false is the original behavior.",
++    "D3D12");
++
+ namespace xe {
+ namespace gpu {
+ namespace d3d12 {
+@@ -180,8 +190,13 @@ bool PipelineCache::Initialize() {
+   if (cvars::d3d12_pipeline_creation_threads != 0) {
+     size_t creation_thread_count;
+     if (cvars::d3d12_pipeline_creation_threads < 0) {
++      // The guest needs up to 6 busy threads plus the GPU command thread, so
++      // on small CPUs the original 3/4 of all threads starves the game.
+       creation_thread_count =
+-          std::max(logical_processor_count * 3 / 4, uint32_t(1));
++          std::max(cvars::smooth_shader_creation
++                       ? logical_processor_count / 4
++                       : logical_processor_count * 3 / 4,
++                   uint32_t(1));
+     } else {
+       creation_thread_count =
+           std::min(uint32_t(cvars::d3d12_pipeline_creation_threads),
+@@ -192,6 +207,10 @@ bool PipelineCache::Initialize() {
+           xe::threading::Thread::Create({}, [this, i]() { CreationThread(i); });
+       assert_not_null(creation_thread);
+       creation_thread->set_name("D3D12 Pipelines");
++      if (cvars::smooth_shader_creation) {
++        creation_thread->set_priority(
++            xe::threading::ThreadPriority::kBelowNormal);
++      }
+       creation_threads_.push_back(std::move(creation_thread));
+     }
+   }
+@@ -584,6 +603,148 @@ bool PipelineCache::IsCreatingPipelines() {
+   return !creation_queue_.empty() || creation_threads_busy_ != 0;
+ }
+ 
++void PipelineCache::FinishPipelineNow(void* handle) {
++  Pipeline* pipeline = reinterpret_cast<Pipeline*>(handle);
++  if (!pipeline->creation_pending.load(std::memory_order_acquire)) {
++    return;
++  }
++  auto start = std::chrono::steady_clock::now();
++  bool was_queued;
++  size_t queue_size;
++  {
++    std::lock_guard<xe_mutex> lock(creation_request_lock_);
++    was_queued =
++        cvars::smooth_shader_creation && creation_queue_.Remove(pipeline);
++    queue_size = creation_queue_.size();
++  }
++  if (was_queued) {
++    EnsurePipelineShadersTranslated(pipeline, *shader_translator_,
++                                    ucode_disasm_buffer_, dxbc_converter_,
++                                    dxc_utils_, dxc_compiler_,
++                                    /*use_try_claim=*/true,
++                                    /*handle_non_placeholder=*/true);
++    ID3D12PipelineState* new_state = CreateD3D12Pipeline(pipeline->description);
++    if (new_state != nullptr) {
++      pipeline->state.store(new_state, std::memory_order_release);
++    }
++    pipeline->creation_pending.store(false, std::memory_order_release);
++  } else {
++    // The creation threads have a low priority, don't let the game's threads
++    // hold up the one that's being waited for.
++    for (auto& thread : creation_threads_) {
++      thread->set_priority(xe::threading::ThreadPriority::kNormal);
++    }
++    while (pipeline->creation_pending.load(std::memory_order_acquire)) {
++      std::this_thread::sleep_for(std::chrono::microseconds(100));
++    }
++    if (cvars::smooth_shader_creation) {
++      for (auto& thread : creation_threads_) {
++        thread->set_priority(xe::threading::ThreadPriority::kBelowNormal);
++      }
++    }
++  }
++  XELOGI("Smooth: needed a pipeline now, {:.1f} ms, {}, {} others queued",
++         std::chrono::duration<double, std::milli>(
++             std::chrono::steady_clock::now() - start)
++             .count(),
++         was_queued ? "created here" : "was in progress", queue_size);
++}
++
++void PipelineCache::HelpCreatingPipelines(
++    std::chrono::steady_clock::time_point until) {
++  const ui::d3d12::D3D12Provider& provider =
++      command_processor_.GetD3D12Provider();
++  bool edram_rov_used = render_target_cache_.GetPath() ==
++                        RenderTargetCache::Path::kPixelShaderInterlock;
++  StringBuffer ucode_disasm_buffer;
++  DxbcShaderTranslator translator(
++      provider.GetAdapterVendorID(), bindless_resources_used_, edram_rov_used,
++      !(edram_rov_used ||
++        render_target_cache_.gamma_render_target_as_unorm16()),
++      render_target_cache_.msaa_2x_supported(),
++      render_target_cache_.draw_resolution_scale_x(),
++      render_target_cache_.draw_resolution_scale_y(),
++      render_target_cache_.edram_tile_count(),
++      provider.GetGraphicsAnalysis() != nullptr);
++  while (std::chrono::steady_clock::now() < until) {
++    Pipeline* pipeline;
++    {
++      std::lock_guard<xe_mutex> lock(creation_request_lock_);
++      if (creation_queue_.empty()) {
++        return;
++      }
++      pipeline = creation_queue_.top();
++      creation_queue_.pop();
++      ++creation_threads_busy_;
++    }
++    EnsurePipelineShadersTranslated(pipeline, translator, ucode_disasm_buffer,
++                                    nullptr, nullptr, nullptr,
++                                    /*use_try_claim=*/true,
++                                    /*handle_non_placeholder=*/true);
++    ID3D12PipelineState* new_state = CreateD3D12Pipeline(pipeline->description);
++    if (new_state != nullptr) {
++      pipeline->state.store(new_state, std::memory_order_release);
++    }
++    pipeline->creation_pending.store(false, std::memory_order_release);
++    {
++      std::lock_guard<xe_mutex> lock(creation_request_lock_);
++      --creation_threads_busy_;
++    }
++  }
++}
++
++bool PipelineCache::FinishAllPipelines(std::chrono::milliseconds limit) {
++  if (creation_threads_.empty()) {
++    return true;
++  }
++  const auto start = std::chrono::steady_clock::now();
++  const auto until = start + limit;
++  size_t queued;
++  {
++    std::lock_guard<xe_mutex> lock(creation_request_lock_);
++    queued = creation_queue_.size();
++  }
++  for (auto& thread : creation_threads_) {
++    thread->set_priority(xe::threading::ThreadPriority::kNormal);
++  }
++  // The game mostly waits for the picture, so most of the CPU is free: one
++  // thread is left for everything else, this one helps too.
++  const size_t used = creation_threads_.size() + 2;
++  const size_t processors = xe::threading::logical_processor_count();
++  size_t helper_count = processors > used ? processors - used : 0;
++  helper_count = std::min(helper_count, queued / 2);
++  std::vector<std::thread> helpers;
++  for (size_t i = 0; i < helper_count; ++i) {
++    helpers.emplace_back([this, until]() { HelpCreatingPipelines(until); });
++  }
++  HelpCreatingPipelines(until);
++  for (std::thread& helper : helpers) {
++    helper.join();
++  }
++  bool done = false;
++  while (true) {
++    {
++      std::lock_guard<xe_mutex> lock(creation_request_lock_);
++      done = creation_queue_.empty() && !creation_threads_busy_;
++    }
++    if (done || std::chrono::steady_clock::now() >= until) {
++      break;
++    }
++    std::this_thread::sleep_for(std::chrono::microseconds(200));
++  }
++  if (cvars::smooth_shader_creation) {
++    for (auto& thread : creation_threads_) {
++      thread->set_priority(xe::threading::ThreadPriority::kBelowNormal);
++    }
++  }
++  XELOGI("Smooth: waited {:.0f} ms for missing effects, {} queued, {} helpers, {}",
++         std::chrono::duration<double, std::milli>(
++             std::chrono::steady_clock::now() - start)
++             .count(),
++         queued, helper_count, done ? "all done" : "some are left");
++  return done;
++}
++
+ void PipelineCache::AwaitPipelineCompletion() {
+   if (creation_threads_.empty()) {
+     return;
+@@ -2858,6 +3019,7 @@ void PipelineCache::EnsurePipelineShadersTranslated(
+ 
+ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
+     const PipelineRuntimeDescription& runtime_description) {
++  xe::smooth::Timer smooth_timer(xe::smooth::pipeline);
+   const PipelineDescription& description = runtime_description.description;
+ 
+   if (runtime_description.pixel_shader != nullptr) {
+diff --git a/src/xenia/gpu/d3d12/pipeline_cache.h b/src/xenia/gpu/d3d12/pipeline_cache.h
+index 2d8b332..72fa159 100644
+--- a/src/xenia/gpu/d3d12/pipeline_cache.h
++++ b/src/xenia/gpu/d3d12/pipeline_cache.h
+@@ -10,6 +10,8 @@
+ #ifndef XENIA_GPU_D3D12_PIPELINE_CACHE_H_
+ #define XENIA_GPU_D3D12_PIPELINE_CACHE_H_
+ 
++#include <algorithm>
++#include <chrono>
+ #include <atomic>
+ #include <condition_variable>
+ #include <cstdio>
+@@ -71,6 +73,13 @@ class PipelineCache {
+ 
+   void EndSubmission();
+   bool IsCreatingPipelines();
++  // For draws that can't be skipped. Creates the pipeline right away on the
++  // calling thread if it's still queued, instead of waiting for everything that
++  // was queued before it, or waits for the background thread already on it.
++  void FinishPipelineNow(void* handle);
++  // Creates everything that is queued, with this thread helping, but stops
++  // after a while. Returns whether nothing is left.
++  bool FinishAllPipelines(std::chrono::milliseconds limit);
+   // Waits for any pipeline creation needed by the current draw path to finish
+   // before state is consumed. This was added so strict ZPD query paths stop
+   // racing pipeline compilation and then blocking work on incomplete state.
+@@ -134,6 +143,8 @@ class PipelineCache {
+   }
+ 
+  private:
++  // Creates queued pipelines on the calling thread, with its own translator.
++  void HelpCreatingPipelines(std::chrono::steady_clock::time_point until);
+   // Update PipelineDescription::kVersion if any of the Pipeline* enums are
+   // changed!
+ 
+@@ -470,9 +481,22 @@ class PipelineCache {
+   // evicted as games have a finite set that should all remain cached for
+   // performance. Higher priority pipelines (those writing to visible RTs)
+   // are compiled first.
+-  std::priority_queue<Pipeline*, std::vector<Pipeline*>,
+-                      PipelineCreationPriorityCompare>
+-      creation_queue_;
++  struct PipelineCreationQueue
++      : public std::priority_queue<Pipeline*, std::vector<Pipeline*>,
++                                   PipelineCreationPriorityCompare> {
++    // Takes a pipeline out of the middle of the queue, returns whether it was
++    // still there.
++    bool Remove(Pipeline* pipeline) {
++      auto it = std::find(c.begin(), c.end(), pipeline);
++      if (it == c.end()) {
++        return false;
++      }
++      c.erase(it);
++      std::make_heap(c.begin(), c.end(), comp);
++      return true;
++    }
++  };
++  PipelineCreationQueue creation_queue_;
+   // Number of threads that are currently creating a pipeline - incremented when
+   // a pipeline is dequeued (the completion event can't be triggered before this
+   // is zero). Protected with creation_request_lock_.
+diff --git a/src/xenia/gpu/dxbc_shader_translator.cc b/src/xenia/gpu/dxbc_shader_translator.cc
+index 5b237fa..f11aab4 100644
+--- a/src/xenia/gpu/dxbc_shader_translator.cc
++++ b/src/xenia/gpu/dxbc_shader_translator.cc
+@@ -36,6 +36,11 @@ DEFINE_bool(dxbc_source_map, false,
+             "for debugging.",
+             "GPU.Debug");
+ 
++DEFINE_CVar(test_shader_salt, 0,
++            "For automated tests: a number never used before makes all shaders "
++            "new to the graphics driver.",
++            "GPU", true, uint32_t);
++
+ namespace xe {
+ namespace gpu {
+ using namespace ucode;
+@@ -1206,6 +1211,15 @@ void DxbcShaderTranslator::CompleteShaderCode() {
+     CompletePixelShader();
+   }
+ 
++  if (cvars::test_shader_salt) {
++    // Unused value, only makes the code different from any the host driver has
++    // in its own cache, to measure what a first ever start is like.
++    uint32_t salt_temp = PushSystemTemp();
++    a_.OpMov(dxbc::Dest::R(salt_temp, 0b0001),
++             dxbc::Src::LU(cvars::test_shader_salt));
++    PopSystemTemp();
++  }
++
+   // Return from `main`.
+   a_.OpRet();
+ 
+diff --git a/src/xenia/gpu/graphics_system.cc b/src/xenia/gpu/graphics_system.cc
+index 65e5795..6f2fa6c 100644
+--- a/src/xenia/gpu/graphics_system.cc
++++ b/src/xenia/gpu/graphics_system.cc
+@@ -20,6 +20,7 @@
+ #include "xenia/base/profiling.h"
+ #include "xenia/base/threading.h"
+ #include "xenia/base/utf8.h"
++#include "xenia/base/pause_gate.h"
+ #include "xenia/config.h"
+ #include "xenia/emulator.h"
+ #include "xenia/gpu/command_processor.h"
+@@ -178,6 +179,7 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
+ #endif
+ 
+             while (frame_limiter_worker_running_) {
++              xe::pause_gate::Wait();
+               ClearStaleFrameRate();
+ 
+               // If there is no title running then there is no need for guest
+diff --git a/src/xenia/gpu/pm4_command_processor_implement.h b/src/xenia/gpu/pm4_command_processor_implement.h
+index 0405b10..2e31669 100644
+--- a/src/xenia/gpu/pm4_command_processor_implement.h
++++ b/src/xenia/gpu/pm4_command_processor_implement.h
+@@ -703,6 +703,8 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_INDIRECT_BUFFER(
+   uint32_t list_length = reader_.ReadAndSwap<uint32_t>();
+   assert_zero(list_length & ~0xFFFFF);
+   list_length &= 0xFFFFF;
++  ++xe::smooth::drawing.buffers;
++  xe::smooth::drawing.buffer_dwords += list_length;
+   COMMAND_PROCESSOR::ExecuteIndirectBuffer(GpuToCpu(list_ptr), list_length);
+   return true;
+ }
+@@ -1147,6 +1149,9 @@ bool COMMAND_PROCESSOR::ExecutePacketType3Draw(
+     }
+   }
+ 
++  ++xe::smooth::drawing.draws;
++  xe::smooth::drawing.failed += !draw_succeeded;
++  xe::smooth::drawing.indices += vgt_draw_initiator.num_indices;
+   if (!draw_succeeded) {
+     COMMAND_PROCESSOR::OnVIZSurveyDraw(false);
+   }
+diff --git a/src/xenia/gpu/shaders/bytecode/vulkan_spirv/placeholder_ps.h b/src/xenia/gpu/shaders/bytecode/vulkan_spirv/placeholder_ps.h
+index 852bab4..cc7920b 100644
+--- a/src/xenia/gpu/shaders/bytecode/vulkan_spirv/placeholder_ps.h
++++ b/src/xenia/gpu/shaders/bytecode/vulkan_spirv/placeholder_ps.h
+@@ -1,47 +1,20 @@
+ // Generated with `xb buildshaders`.
+ #if 0
+-; SPIR-V
+-; Version: 1.0
+-; Generator: Khronos Glslang Reference Front End; 11
+-; Bound: 9012
+-; Schema: 0
+-               OpCapability Shader
+-          %1 = OpExtInstImport "GLSL.std.450"
+-               OpMemoryModel Logical GLSL450
+-               OpEntryPoint Fragment %main "main" %oC0
+-               OpExecutionMode %main OriginUpperLeft
+-               OpSource GLSL 460
+-               OpName %main "main"
+-               OpName %oC0 "oC0"
+-               OpDecorate %oC0 Location 0
+-       %void = OpTypeVoid
+-       %1282 = OpTypeFunction %void
+-      %float = OpTypeFloat 32
+-    %v4float = OpTypeVector %float 4
+-%_ptr_Output_v4float = OpTypePointer Output %v4float
+-        %oC0 = OpVariable %_ptr_Output_v4float Output
+-    %float_0 = OpConstant %float 0
+-       %2938 = OpConstantComposite %v4float %float_0 %float_0 %float_0 %float_0
+-       %main = OpFunction %void None %1282
+-       %9011 = OpLabel
+-               OpStore %oC0 %2938
+-               OpReturn
+-               OpFunctionEnd
+ #endif
+ 
+ const uint32_t placeholder_ps[] = {
+-    0x07230203, 0x00010000, 0x0008000B, 0x00002334, 0x00000000, 0x00020011,
++    0x07230203, 0x00010000, 0x0008000B, 0x0000000C, 0x00000000, 0x00020011,
+     0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+     0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000004,
+-    0x0000161F, 0x6E69616D, 0x00000000, 0x00001238, 0x00030010, 0x0000161F,
+-    0x00000007, 0x00030003, 0x00000002, 0x000001CC, 0x00040005, 0x0000161F,
+-    0x6E69616D, 0x00000000, 0x00030005, 0x00001238, 0x0030436F, 0x00040047,
+-    0x00001238, 0x0000001E, 0x00000000, 0x00020013, 0x00000008, 0x00030021,
+-    0x00000502, 0x00000008, 0x00030016, 0x0000000D, 0x00000020, 0x00040017,
+-    0x0000001D, 0x0000000D, 0x00000004, 0x00040020, 0x0000029A, 0x00000003,
+-    0x0000001D, 0x0004003B, 0x0000029A, 0x00001238, 0x00000003, 0x0004002B,
+-    0x0000000D, 0x00000A0C, 0x00000000, 0x0007002C, 0x0000001D, 0x00000B7A,
+-    0x00000A0C, 0x00000A0C, 0x00000A0C, 0x00000A0C, 0x00050036, 0x00000008,
+-    0x0000161F, 0x00000000, 0x00000502, 0x000200F8, 0x00002333, 0x0003003E,
+-    0x00001238, 0x00000B7A, 0x000100FD, 0x00010038,
++    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00030010, 0x00000004,
++    0x00000007, 0x00030003, 0x00000002, 0x000001CC, 0x00040005, 0x00000004,
++    0x6E69616D, 0x00000000, 0x00030005, 0x00000009, 0x0030436F, 0x00040047,
++    0x00000009, 0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021,
++    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017,
++    0x00000007, 0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003,
++    0x00000007, 0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x0004002B,
++    0x00000006, 0x0000000A, 0x00000000, 0x0007002C, 0x00000007, 0x0000000B,
++    0x0000000A, 0x0000000A, 0x0000000A, 0x0000000A, 0x00050036, 0x00000002,
++    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0003003E,
++    0x00000009, 0x0000000B, 0x000100FD, 0x00010038,
+ };
+diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.cc b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
+index b098f63..7227759 100644
+--- a/src/xenia/gpu/vulkan/vulkan_command_processor.cc
++++ b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
+@@ -21,6 +21,7 @@
+ #include "xenia/base/logging.h"
+ #include "xenia/base/math.h"
+ #include "xenia/base/profiling.h"
++#include "xenia/base/smooth_stats.h"
+ #include "xenia/emulator.h"
+ #include "xenia/gpu/draw_util.h"
+ #include "xenia/gpu/gpu_flags.h"
+diff --git a/src/xenia/hid/nop/nop_input_driver.cc b/src/xenia/hid/nop/nop_input_driver.cc
+index e17f746..98b7c8d 100644
+--- a/src/xenia/hid/nop/nop_input_driver.cc
++++ b/src/xenia/hid/nop/nop_input_driver.cc
+@@ -9,8 +9,20 @@
+ 
+ #include "xenia/hid/nop/nop_input_driver.h"
+ 
++#include <chrono>
++#include <cstring>
++#include <fstream>
++#include <mutex>
++
++#include "xenia/base/cvar.h"
+ #include "xenia/hid/hid_flags.h"
+ 
++DEFINE_transient_path(
++    test_input_file, "",
++    "For automated tests with --hid=nop: a text file that acts as controller 1. "
++    "It holds: buttons(hex) left_trigger right_trigger lx ly rx ry",
++    "HID");
++
+ namespace xe {
+ namespace hid {
+ namespace nop {
+@@ -25,27 +37,89 @@ X_STATUS NopInputDriver::Setup() { return X_STATUS_SUCCESS; }
+ // TODO(benvanik): spoof a device so that games don't stop waiting for
+ //     a controller to be plugged in.
+ 
++// Reads the test file at most every 15 ms. Only this emulator sees the input.
++static X_INPUT_STATE ReadTestInput() {
++  static std::mutex mutex;
++  static X_INPUT_STATE state = {};
++  static std::chrono::steady_clock::time_point last_read;
++  std::lock_guard<std::mutex> lock(mutex);
++  auto now = std::chrono::steady_clock::now();
++  if (now - last_read < std::chrono::milliseconds(15)) {
++    return state;
++  }
++  last_read = now;
++  std::ifstream file(cvars::test_input_file);
++  uint32_t buttons;
++  int32_t v[6];
++  if (!(file >> std::hex >> buttons >> std::dec >> v[0] >> v[1] >> v[2] >>
++        v[3] >> v[4] >> v[5])) {
++    // Being rewritten at the moment, keep the previous state.
++    return state;
++  }
++  X_INPUT_GAMEPAD pad = {};
++  pad.buttons = uint16_t(buttons);
++  pad.left_trigger = uint8_t(v[0]);
++  pad.right_trigger = uint8_t(v[1]);
++  pad.thumb_lx = int16_t(v[2]);
++  pad.thumb_ly = int16_t(v[3]);
++  pad.thumb_rx = int16_t(v[4]);
++  pad.thumb_ry = int16_t(v[5]);
++  if (std::memcmp(&pad, &state.gamepad, sizeof(pad))) {
++    state.gamepad = pad;
++    state.packet_number = state.packet_number + 1;
++  }
++  return state;
++}
++
++static bool IsTestController(uint32_t user_index) {
++  return user_index == 0 && !cvars::test_input_file.empty();
++}
++
+ X_RESULT NopInputDriver::GetCapabilities(uint32_t user_index, uint32_t flags,
+                                          X_INPUT_CAPABILITIES* out_caps) {
+-  return X_ERROR_DEVICE_NOT_CONNECTED;
++  if (!IsTestController(user_index)) {
++    return X_ERROR_DEVICE_NOT_CONNECTED;
++  }
++  std::memset(out_caps, 0, sizeof(*out_caps));
++  out_caps->type = XINPUT_DEVTYPE_GAMEPAD;
++  out_caps->sub_type = XINPUT_DEVSUBTYPE_GAMEPAD;
++  out_caps->gamepad.buttons = 0xF3FF;
++  out_caps->gamepad.left_trigger = 0xFF;
++  out_caps->gamepad.right_trigger = 0xFF;
++  out_caps->gamepad.thumb_lx = int16_t(0x7FFF);
++  out_caps->gamepad.thumb_ly = int16_t(0x7FFF);
++  out_caps->gamepad.thumb_rx = int16_t(0x7FFF);
++  out_caps->gamepad.thumb_ry = int16_t(0x7FFF);
++  return X_ERROR_SUCCESS;
+ }
+ 
+ X_RESULT NopInputDriver::GetState(uint32_t user_index,
+                                   X_INPUT_STATE* out_state) {
+-  return X_ERROR_DEVICE_NOT_CONNECTED;
++  if (!IsTestController(user_index)) {
++    return X_ERROR_DEVICE_NOT_CONNECTED;
++  }
++  if (out_state) {
++    *out_state = ReadTestInput();
++  }
++  return X_ERROR_SUCCESS;
+ }
+ 
+ X_RESULT NopInputDriver::SetState(uint32_t user_index,
+                                   X_INPUT_VIBRATION* vibration) {
+-  return X_ERROR_DEVICE_NOT_CONNECTED;
++  return IsTestController(user_index) ? X_ERROR_SUCCESS
++                                      : X_ERROR_DEVICE_NOT_CONNECTED;
+ }
+ 
+ X_RESULT NopInputDriver::GetKeystroke(uint32_t user_index, uint32_t flags,
+                                       X_INPUT_KEYSTROKE* out_keystroke) {
+-  return X_ERROR_DEVICE_NOT_CONNECTED;
++  return IsTestController(user_index) ? X_ERROR_EMPTY
++                                      : X_ERROR_DEVICE_NOT_CONNECTED;
+ }
+ 
+-InputType NopInputDriver::GetInputType() const { return InputType::Other; }
++InputType NopInputDriver::GetInputType() const {
++  return cvars::test_input_file.empty() ? InputType::Other
++                                        : InputType::Controller;
++}
+ 
+ }  // namespace nop
+ }  // namespace hid
+diff --git a/src/xenia/kernel/kernel_state.cc b/src/xenia/kernel/kernel_state.cc
+index 536260f..f0566d0 100644
+--- a/src/xenia/kernel/kernel_state.cc
++++ b/src/xenia/kernel/kernel_state.cc
+@@ -47,6 +47,7 @@ DEFINE_uint32(kernel_build_version, 1888, "Define current kernel version",
+               "Kernel");
+ 
+ DECLARE_string(cl);
++DECLARE_bool(local_live);
+ 
+ namespace xe {
+ namespace kernel {
+@@ -1365,10 +1366,11 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
+   }
+   if (!has_notified_live_startup_ && listener->mask() & kXNotifyLive) {
+     has_notified_live_startup_ = true;
+-    // X_ONLINE_S_LOGON_DISCONNECTED
++    // X_ONLINE_S_LOGON_CONNECTION_ESTABLISHED or X_ONLINE_S_LOGON_DISCONNECTED
+     listener->EnqueueNotification(kXNotificationLiveConnectionChanged,
+-                                  0x001510F1L);
+-    listener->EnqueueNotification(kXNotificationLiveLinkStateChanged, 0);
++                                  cvars::local_live ? 0x001510F0 : 0x001510F1);
++    listener->EnqueueNotification(kXNotificationLiveLinkStateChanged,
++                                  cvars::local_live ? 1 : 0);
+   }
+ 
+   if (!has_notified_xmp_startup_ && listener->mask() & kXNotifyXmp) {
+diff --git a/src/xenia/kernel/xam/apps/xlivebase_app.cc b/src/xenia/kernel/xam/apps/xlivebase_app.cc
+index a457266..e75c4b7 100644
+--- a/src/xenia/kernel/xam/apps/xlivebase_app.cc
++++ b/src/xenia/kernel/xam/apps/xlivebase_app.cc
+@@ -9,8 +9,11 @@
+ 
+ #include "xenia/kernel/xam/apps/xlivebase_app.h"
+ 
++#include "xenia/base/cvar.h"
+ #include "xenia/base/logging.h"
+ 
++DECLARE_bool(local_live);
++
+ namespace xe {
+ namespace kernel {
+ namespace xam {
+@@ -45,7 +48,9 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
+          - Return is Saved elsewhere and used here
+       */
+       XELOGD("XLiveBaseLogonGetHR, implemented in netplay");
+-      return 0x001510F1;  // X_ONLINE_S_LOGON_DISCONNECTED
++      return cvars::local_live
++                 ? 0x001510F0   // X_ONLINE_S_LOGON_CONNECTION_ESTABLISHED
++                 : 0x001510F1;  // X_ONLINE_S_LOGON_DISCONNECTED
+     }
+     case 0x00058004: {
+       /* Notes:
+@@ -61,6 +66,10 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
+       // Buffer only set when online
+       assert_true(!buffer_length || buffer_length == 4);
+       XELOGD("XLiveBaseGetNatType({:08X})", buffer_ptr);
++      if (cvars::local_live) {
++        xe::store_and_swap<uint32_t>(buffer, 1);  // Open.
++        return X_E_SUCCESS;
++      }
+       return 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
+     }
+     case 0x00058007: {
+diff --git a/src/xenia/kernel/xam/cheat_menu.cc b/src/xenia/kernel/xam/cheat_menu.cc
+new file mode 100644
+index 0000000..d9b75aa
+--- /dev/null
++++ b/src/xenia/kernel/xam/cheat_menu.cc
+@@ -0,0 +1,641 @@
++/**
++ * XeniaSmooth: a cheat menu for the Call of Duty campaigns the user owns.
++ */
++
++#include "xenia/kernel/xam/cheat_menu.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cstring>
++
++#include "third_party/imgui/imgui.h"
++#include "xenia/base/cvar.h"
++#include "xenia/base/pause_gate.h"
++#include "xenia/base/logging.h"
++#include "xenia/base/string_util.h"
++#include "xenia/cpu/processor.h"
++#include "xenia/emulator.h"
++#include "xenia/kernel/kernel_state.h"
++#include "xenia/kernel/util/shim_utils.h"
++#include "xenia/kernel/xthread.h"
++#include "xenia/memory.h"
++#include "xenia/ui/imgui_dialog.h"
++#include "xenia/ui/imgui_drawer.h"
++#include "xenia/ui/window.h"
++#include "xenia/ui/windowed_app_context.h"
++
++DEFINE_bool(cheat_menu, true,
++            "Cheat menu for the Black Ops and Modern Warfare 2 campaigns, "
++            "opened with BACK + D-pad up.",
++            "General");
++
++namespace xe {
++namespace kernel {
++namespace xam {
++
++// Places in the campaign programs. `check` is the text at `check_address`; if
++// it is not there (multiplayer, an updated game), the menu stays away.
++struct Game {
++  uint32_t title_id;
++  const char* name;
++  uint32_t check_address;
++  uint32_t add_text;       // Cbuf_AddText(local client, text)
++  uint32_t cheats[2];      // pointers to the sv_cheats dvar
++  uint32_t dvar_value;     // current value inside a dvar
++  uint32_t entities;       // the first entity is the player
++  uint32_t entity_flags;   // 1 = god, 4 = notarget
++  uint32_t entity_health;
++  uint32_t entity_client;
++  uint32_t client_flags;   // 1 = noclip, 2 = ufo
++  uint32_t weapons;        // pointers to weapons, a weapon starts with its name
++  uint32_t weapon_limit;
++  uint32_t weapon_definition;  // pointer inside a weapon
++  uint32_t weapon_class;       // inside the definition
++  uint32_t weapon_inventory;   // inside the definition, 3 = part of another gun
++  uint32_t mounted_classes;    // one bit per class that can't be carried
++  const char* gravity;
++  const char* laser;  // missing where it crashes the game
++};
++
++static const Game kGames[] = {
++    {0x41560817, "Modern Warfare 2", 0x82021CB4, 0x8227CF18,
++     {0x82E82BC8, 0x83938AAC}, 0x0C, 0x82CC67B8, 0x138, 0x14C, 0x108, 0xAD54,
++     0x83A5E8D8, 200, 0x04, 0x30, 0x38, (1 << 8) | (1 << 10),
++     "g_gravity", "laserForceOn"},
++    {0x41560855, "Black Ops", 0x8202F250, 0x8232EA30,
++     {0x82DA6B5C, 0x832EF528}, 0x18, 0x82C23298, 0x170, 0x184, 0x13C, 0x1C0C,
++     0x8278CC58, 385, 0x08, 0x20, 0x2C, (1 << 7) | (1 << 8) | (1 << 11),
++     "bg_gravity", nullptr},
++};
++
++enum class Kind { kEntityFlag, kClientFlag, kChoice, kAction };
++struct Option {
++  const char* label;
++  const char* commands;
++};
++struct Cheat {
++  int page;
++  const char* label;
++  Kind kind;
++  uint32_t bit;
++  std::vector<Option> options;
++};
++
++static const char* const kPages[] = {"Player", "Movement", "World", "Screen",
++                                     "Weapons in this mission"};
++constexpr int kWeaponsPage = 4;
++constexpr int kPageCount = 5;
++
++// The first option of a choice is always the game's normal behavior.
++static const std::vector<Cheat> kCheats = {
++    {0, "God mode", Kind::kEntityFlag, 1, {{"", ""}}},
++    {0, "Unlimited ammo", Kind::kChoice, 0,
++     {{"Off", "reset player_sustainAmmo"}, {"On", "set player_sustainAmmo 1"}}},
++    {0, "Enemies ignore you", Kind::kEntityFlag, 4, {{"", ""}}},
++    {0, "Refill ammo", Kind::kAction, 0, {{"", "give ammo"}}},
++    {0, "Refill health", Kind::kAction, 0, {{"", "give health"}}},
++    {0, "Long-range knife", Kind::kChoice, 0,
++     {{"Off", "reset player_meleeRange"}, {"On", "set player_meleeRange 1000"}}},
++
++    {1, "Walk through walls", Kind::kClientFlag, 1, {{"", ""}}},
++    {1, "Fly", Kind::kClientFlag, 2, {{"", ""}}},
++    {1, "Running speed", Kind::kChoice, 0,
++     {{"Normal", "reset g_speed"},
++      {"Fast", "set g_speed 300"},
++      {"Very fast", "set g_speed 500"},
++      {"Silly", "set g_speed 900"}}},
++    {1, "Jump height", Kind::kChoice, 0,
++     {{"Normal", "reset jump_height"},
++      {"High", "set jump_height 120"},
++      {"Very high", "set jump_height 300"},
++      {"Rooftops", "set jump_height 900"}}},
++    {1, "No fall damage", Kind::kChoice, 0,
++     {{"Off", "reset bg_fallDamageMinHeight;reset bg_fallDamageMaxHeight"},
++      {"On", "set bg_fallDamageMaxHeight 99999;set bg_fallDamageMinHeight "
++             "99998"}}},
++    {1, "Gravity", Kind::kChoice, 0,
++     {{"Normal", "reset {gravity}"},
++      {"Low", "set {gravity} 400"},
++      {"Moon", "set {gravity} 130"}}},
++
++    {2, "Game speed", Kind::kChoice, 0,
++     {{"Normal", "set timescale 1"},
++      {"Half", "set timescale 0.5"},
++      {"Quarter", "set timescale 0.25"},
++      {"Double", "set timescale 2"}}},
++    {2, "Freeze everyone", Kind::kChoice, 0,
++     {{"Off", "set g_ai 1"}, {"On", "set g_ai 0"}}},
++    {2, "No new enemies", Kind::kChoice, 0,
++     {{"Off", "reset ai_disableSpawn"}, {"On", "set ai_disableSpawn 1"}}},
++    {2, "Bodies float away", Kind::kChoice, 0,
++     {{"Off", "reset phys_gravity"}, {"On", "set phys_gravity 60"}}},
++
++    {3, "Field of view", Kind::kChoice, 0,
++     {{"Normal", "reset cg_fov"},
++      {"75", "set cg_fov 75"},
++      {"90", "set cg_fov 90"},
++      {"105", "set cg_fov 105"}}},
++    {3, "Laser sight", Kind::kChoice, 0,
++     {{"Off", "reset {laser}"}, {"On", "set {laser} 1"}}},
++    {3, "Hide gun", Kind::kChoice, 0,
++     {{"Off", "reset cg_drawGun"}, {"On", "set cg_drawGun 0"}}},
++    {3, "Hide game display", Kind::kChoice, 0,
++     {{"Off", "reset cg_draw2D"}, {"On", "set cg_draw2D 0"}}},
++};
++
++static bool IsShown(const Cheat& cheat, const Game& game) {
++  return game.laser || !std::strstr(cheat.options[0].commands, "{laser}");
++}
++
++class CheatMenuDialog final : public xe::ui::ImGuiDialog {
++ public:
++  explicit CheatMenuDialog(xe::ui::ImGuiDrawer* drawer)
++      : xe::ui::ImGuiDialog(drawer) {}
++
++ private:
++  void OnDraw(ImGuiIO& io) override {
++    const CheatMenu::View view = CheatMenu::Get().GetView();
++    if (!view.open) {
++      Close();
++      return;
++    }
++    const float size = std::max(14.0f, io.DisplaySize.y / 34.0f);
++    const float width = size * 17.0f;
++    const float line = size * 1.45f;
++    const float pad = size * 0.7f;
++    constexpr size_t kShown = 12;
++    const size_t first =
++        view.selected < kShown ? 0 : view.selected - kShown + 1;
++    const size_t last = std::min(view.rows.size(), first + kShown);
++    const float height = line * (float(last - first) + 2.9f) + pad;
++
++    ImGui::SetNextWindowPos(
++        ImVec2(io.DisplaySize.x * 0.06f, io.DisplaySize.y * 0.1f));
++    ImGui::SetNextWindowSize(ImVec2(width, height));
++    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
++    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
++    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(12, 14, 12, 225));
++    ImGui::PushFont(nullptr, size);
++    if (ImGui::Begin("##cheat_menu", nullptr,
++                     ImGuiWindowFlags_NoDecoration |
++                         ImGuiWindowFlags_NoInputs |
++                         ImGuiWindowFlags_NoSavedSettings |
++                         ImGuiWindowFlags_NoFocusOnAppearing |
++                         ImGuiWindowFlags_NoNav)) {
++      ImDrawList* draw = ImGui::GetWindowDrawList();
++      const ImVec2 origin = ImGui::GetWindowPos();
++      const float right = origin.x + width;
++      const auto text = [&](float x, float y, ImU32 color,
++                            const std::string& value) {
++        draw->AddText(ImVec2(x, y + (line - size) * 0.5f), color,
++                      value.c_str());
++      };
++      float y = origin.y + pad * 0.5f;
++      text(origin.x + pad, y, IM_COL32(240, 200, 90, 255), view.title);
++      if (view.rows.size() > kShown) {
++        const std::string position = std::to_string(view.selected + 1) + " / " +
++                                     std::to_string(view.rows.size());
++        text(right - pad - ImGui::CalcTextSize(position.c_str()).x, y,
++             IM_COL32(150, 155, 145, 255), position);
++      }
++      y += line * 1.2f;
++      for (size_t i = first; i < last; ++i) {
++        const auto& row = view.rows[i];
++        const bool selected = i == view.selected;
++        if (selected) {
++          draw->AddRectFilled(ImVec2(origin.x, y), ImVec2(right, y + line),
++                              IM_COL32(240, 200, 90, 255));
++        }
++        text(origin.x + pad, y,
++             selected ? IM_COL32(15, 15, 10, 255) : IM_COL32(225, 228, 220, 255),
++             row.label);
++        if (!row.value.empty()) {
++          text(right - pad - ImGui::CalcTextSize(row.value.c_str()).x, y,
++               selected  ? IM_COL32(15, 15, 10, 255)
++               : row.on ? IM_COL32(130, 220, 110, 255)
++                        : IM_COL32(150, 155, 145, 255),
++               row.value);
++        }
++        y += line;
++      }
++      y += line * 0.3f;
++      text(origin.x + pad, y, IM_COL32(150, 155, 145, 255),
++           view.note.empty() ? "A select   B back   D-pad move" : view.note);
++    }
++    ImGui::End();
++    ImGui::PopFont();
++    ImGui::PopStyleColor();
++    ImGui::PopStyleVar(2);
++  }
++};
++
++template <typename T>
++static bool Read(uint32_t address, T* out) {
++  auto memory = kernel_state()->memory();
++  const auto heap = address ? memory->LookupHeap(address) : nullptr;
++  uint32_t protect = 0;
++  if (!heap || !const_cast<BaseHeap*>(heap)->QueryProtect(address, &protect) ||
++      !(protect & kMemoryProtectRead)) {
++    return false;
++  }
++  *out = xe::load_and_swap<T>(memory->TranslateVirtual(address));
++  return true;
++}
++
++static std::string ReadName(uint32_t address, size_t limit) {
++  std::string name;
++  uint8_t c;
++  while (name.size() < limit && Read(address + uint32_t(name.size()), &c) &&
++         c) {
++    if (c < 0x21 || c > 0x7E || c == '"' || c == ';') {
++      return "";
++    }
++    name.push_back(char(c));
++  }
++  return name;
++}
++
++CheatMenu& CheatMenu::Get() {
++  static CheatMenu menu;
++  return menu;
++}
++
++CheatMenu::View CheatMenu::GetView() {
++  std::lock_guard<std::mutex> lock(mutex_);
++  return view_;
++}
++
++bool CheatMenu::FindGame() {
++  const auto now = Clock::now();
++  if (now - last_find_ < std::chrono::seconds(1)) {
++    return game_ != nullptr;
++  }
++  last_find_ = now;
++  const Game* found = nullptr;
++  const uint32_t title_id = kernel_state()->title_id();
++  for (const Game& game : kGames) {
++    uint32_t code = 0;
++    // mflr r12, the start of the function.
++    if (game.title_id == title_id &&
++        ReadName(game.check_address, 16) == "sv_cheats" &&
++        Read(game.add_text, &code) && code == 0x7D8802A6) {
++      found = &game;
++    }
++  }
++  if (found != game_) {
++    game_ = found;
++    choice_.assign(kCheats.size(), 0);
++    wanted_.assign(kCheats.size(), false);
++    page_ = -1;
++    selected_ = main_selected_ = 0;
++  }
++  return game_ != nullptr;
++}
++
++bool CheatMenu::InLevel(uint32_t* entity, uint32_t* client) {
++  *entity = game_->entities;
++  uint32_t health = 0;
++  return Read(*entity + game_->entity_client, client) && *client &&
++         Read(*entity + game_->entity_health, &health) && int32_t(health) > 0;
++}
++
++bool CheatMenu::FlagIsOn(size_t cheat) {
++  uint32_t entity, client, flags = 0;
++  if (!InLevel(&entity, &client)) {
++    return false;
++  }
++  Read(kCheats[cheat].kind == Kind::kEntityFlag ? entity + game_->entity_flags
++                                                : client + game_->client_flags,
++       &flags);
++  return (flags & kCheats[cheat].bit) != 0;
++}
++
++// Sets the bit itself instead of sending "god" or "noclip": those flip it, and
++// several of them can pile up while the game is paused.
++bool CheatMenu::SetFlag(size_t cheat, bool on) {
++  uint32_t entity, client;
++  if (!InLevel(&entity, &client)) {
++    return false;
++  }
++  const uint32_t address = kCheats[cheat].kind == Kind::kEntityFlag
++                               ? entity + game_->entity_flags
++                               : client + game_->client_flags;
++  uint32_t flags;
++  if (!Read(address, &flags)) {
++    return false;
++  }
++  std::atomic_ref<uint32_t> guest(
++      *kernel_state()->memory()->TranslateVirtual<uint32_t*>(address));
++  const uint32_t bit = xe::byte_swap(kCheats[cheat].bit);
++  if (on) {
++    guest.fetch_or(bit);
++  } else {
++    guest.fetch_and(~bit);
++  }
++  return true;
++}
++
++std::string CheatMenu::Fill(const char* commands) const {
++  std::string result = commands;
++  const auto replace = [&](const std::string& from, const char* to) {
++    for (size_t at; (at = result.find(from)) != std::string::npos;) {
++      result.replace(at, from.size(), to);
++    }
++  };
++  replace("{gravity}", game_->gravity);
++  replace("{laser}", game_->laser ? game_->laser : "");
++  return result;
++}
++
++void CheatMenu::Send(const std::string& commands) {
++  if (commands != last_sent_) {
++    last_sent_ = commands;
++    XELOGI("Cheat menu: {}", commands);
++  }
++  auto memory = kernel_state()->memory();
++  // The games only take these commands while their own cheat switch is on.
++  for (uint32_t pointer : game_->cheats) {
++    uint32_t dvar = 0;
++    uint8_t value = 0;
++    if (Read(pointer, &dvar) && Read(dvar + game_->dvar_value, &value)) {
++      *memory->TranslateVirtual<uint8_t*>(dvar + game_->dvar_value) = 1;
++    }
++  }
++  const std::string text = commands + "\n";
++  const uint32_t buffer = memory->SystemHeapAlloc(uint32_t(text.size() + 1));
++  if (!buffer) {
++    return;
++  }
++  std::memcpy(memory->TranslateVirtual(buffer), text.c_str(), text.size() + 1);
++  uint64_t args[] = {0, buffer};
++  kernel_state()->processor()->Execute(
++      XThread::GetCurrentThread()->thread_state(), game_->add_text, args,
++      xe::countof(args));
++  memory->SystemHeapFree(buffer);
++}
++
++void CheatMenu::AllOff() {
++  std::string commands;
++  for (size_t i = 0; i < kCheats.size(); ++i) {
++    const Cheat& cheat = kCheats[i];
++    if (cheat.kind == Kind::kChoice) {
++      if (choice_[i]) {
++        commands += Fill(cheat.options[0].commands) + ";";
++      }
++    } else if (cheat.kind != Kind::kAction) {
++      SetFlag(i, false);
++    }
++    choice_[i] = 0;
++    wanted_[i] = false;
++  }
++  if (!commands.empty()) {
++    Send(commands);
++  }
++  note_ = "Everything is off";
++}
++
++void CheatMenu::Choose(int step) {
++  uint32_t entity, client;
++  note_.clear();
++  if (page_ < 0) {
++    if (step != 0) {
++      return;
++    }
++    if (selected_ == kPageCount) {
++      AllOff();
++      return;
++    }
++    main_selected_ = selected_;
++    page_ = int(selected_);
++    selected_ = 0;
++    return;
++  }
++  if (page_ == kWeaponsPage) {
++    if (step == 0 && selected_ < weapons_.size() && InLevel(&entity, &client)) {
++      Send("give " + weapons_[selected_]);
++      note_ = "You got it";
++    }
++    return;
++  }
++  size_t index = 0, row = 0;
++  for (; index < kCheats.size(); ++index) {
++    if (kCheats[index].page == page_ && IsShown(kCheats[index], *game_) &&
++        row++ == selected_) {
++      break;
++    }
++  }
++  if (index >= kCheats.size()) {
++    return;
++  }
++  const Cheat& cheat = kCheats[index];
++  if (cheat.kind == Kind::kChoice) {
++    const size_t count = cheat.options.size();
++    choice_[index] =
++        (choice_[index] + (step < 0 ? count - 1 : size_t(1))) % count;
++    Send(Fill(cheat.options[choice_[index]].commands));
++    return;
++  }
++  if (cheat.kind == Kind::kAction && step != 0) {
++    return;
++  }
++  if (!InLevel(&entity, &client)) {
++    note_ = "Start a mission first";
++    return;
++  }
++  if (cheat.kind == Kind::kAction) {
++    Send(cheat.options[0].commands);
++    note_ = "Done";
++    return;
++  }
++  const bool on = !FlagIsOn(index);
++  SetFlag(index, on);
++  // Only god mode and being ignored come back by themselves after a restart.
++  wanted_[index] = on && cheat.kind == Kind::kEntityFlag;
++}
++
++// Missions and loading set some of these back, so repeat what is chosen.
++void CheatMenu::KeepOn() {
++  const auto now = Clock::now();
++  if (now - last_keep_ < std::chrono::seconds(2)) {
++    return;
++  }
++  last_keep_ = now;
++  uint32_t entity, client;
++  if (!InLevel(&entity, &client)) {
++    return;
++  }
++  std::string commands;
++  for (size_t i = 0; i < kCheats.size(); ++i) {
++    if (choice_[i]) {
++      commands += Fill(kCheats[i].options[choice_[i]].commands) + ";";
++    } else if (wanted_[i] && !FlagIsOn(i)) {
++      SetFlag(i, true);
++    }
++  }
++  if (!commands.empty()) {
++    Send(commands);
++  }
++}
++
++void CheatMenu::Refresh() {
++  View view;
++  view.open = true;
++  view.title =
++      page_ < 0 ? std::string(game_->name) + " cheats" : kPages[page_];
++  view.note = note_;
++  if (page_ < 0) {
++    for (const char* page : kPages) {
++      view.rows.push_back({page, ">", false});
++    }
++    view.rows.push_back({"Turn everything off", "", false});
++  } else if (page_ == kWeaponsPage) {
++    weapons_.clear();
++    uint32_t entity, client;
++    if (InLevel(&entity, &client)) {
++      for (uint32_t i = 1; i < game_->weapon_limit; ++i) {
++        uint32_t weapon = 0, name_address = 0, definition = 0, type = 0,
++                 inventory = 0;
++        if (!Read(game_->weapons + i * 4, &weapon) || !weapon ||
++            !Read(weapon, &name_address) ||
++            !Read(weapon + game_->weapon_definition, &definition) ||
++            !Read(definition + game_->weapon_class, &type) ||
++            !Read(definition + game_->weapon_inventory, &inventory)) {
++          continue;
++        }
++        if (type > 31 || (game_->mounted_classes >> type) & 1 ||
++            inventory >= 3) {
++          continue;
++        }
++        std::string name = ReadName(name_address, 48);
++        if (!name.empty() && name != "defaultweapon") {
++          weapons_.push_back(std::move(name));
++        }
++      }
++      std::sort(weapons_.begin(), weapons_.end());
++      weapons_.erase(std::unique(weapons_.begin(), weapons_.end()),
++                     weapons_.end());
++    }
++    for (const std::string& name : weapons_) {
++      std::string label = name;
++      if (label.size() > 3 && label.ends_with("_sp")) {
++        label.resize(label.size() - 3);
++      }
++      std::replace(label.begin(), label.end(), '_', ' ');
++      view.rows.push_back({std::move(label), "", false});
++    }
++    if (weapons_.empty()) {
++      view.note = "Start a mission first";
++    }
++  } else {
++    for (size_t i = 0; i < kCheats.size(); ++i) {
++      const Cheat& cheat = kCheats[i];
++      if (cheat.page != page_ || !IsShown(cheat, *game_)) {
++        continue;
++      }
++      if (cheat.kind == Kind::kChoice) {
++        view.rows.push_back({cheat.label, cheat.options[choice_[i]].label,
++                             choice_[i] != 0});
++      } else if (cheat.kind == Kind::kAction) {
++        view.rows.push_back({cheat.label, "", false});
++      } else {
++        const bool on = FlagIsOn(i);
++        view.rows.push_back({cheat.label, on ? "On" : "Off", on});
++      }
++    }
++  }
++  if (selected_ >= view.rows.size()) {
++    selected_ = view.rows.empty() ? 0 : view.rows.size() - 1;
++  }
++  view.selected = selected_;
++  std::lock_guard<std::mutex> lock(mutex_);
++  view_ = std::move(view);
++}
++
++void CheatMenu::OnInput(uint32_t user_index, hid::X_INPUT_STATE* state) {
++  if (!cvars::cheat_menu || user_index != 0 || !FindGame()) {
++    if (user_index == 0 && view_.open) {
++      std::lock_guard<std::mutex> lock(mutex_);
++      view_.open = false;
++    }
++    return;
++  }
++  using namespace xe::hid;
++  auto& pad = state->gamepad;
++  const uint16_t buttons = pad.buttons;
++  const uint16_t pressed = buttons & ~previous_;
++  previous_ = buttons;
++  hidden_ &= buttons;
++  const auto now = Clock::now();
++  const uint16_t back = X_INPUT_GAMEPAD_BACK, up = X_INPUT_GAMEPAD_DPAD_UP,
++                 down = X_INPUT_GAMEPAD_DPAD_DOWN;
++  // Only this thread changes view_, so reading it here is safe.
++  bool open = view_.open;
++
++  if (((buttons & back) && (pressed & up)) ||
++      (xe::pause_gate::want_cheats.exchange(false) && !open)) {
++    hidden_ |= buttons;
++    open = !open;
++    if (open) {
++      note_.clear();
++      repeat_at_ = now + std::chrono::hours(1);
++      Refresh();
++      last_refresh_ = now;
++      auto emulator = kernel_state()->emulator();
++      emulator->display_window()->app_context().CallInUIThread(
++          [drawer = emulator->imgui_drawer()] { new CheatMenuDialog(drawer); });
++    }
++  } else if (open) {
++    uint16_t act = pressed;
++    if (pressed & (up | down)) {
++      repeat_at_ = now + std::chrono::milliseconds(380);
++    } else if ((buttons & (up | down)) && now >= repeat_at_) {
++      act |= buttons & (up | down);
++      repeat_at_ = now + std::chrono::milliseconds(80);
++    }
++    const size_t count = view_.rows.size();
++    if (count && (act & up)) {
++      selected_ = (selected_ + count - 1) % count;
++      note_.clear();
++    } else if (count && (act & down)) {
++      selected_ = (selected_ + 1) % count;
++      note_.clear();
++    } else if (act & X_INPUT_GAMEPAD_A) {
++      Choose(0);
++    } else if (act & X_INPUT_GAMEPAD_DPAD_RIGHT) {
++      Choose(1);
++    } else if (act & X_INPUT_GAMEPAD_DPAD_LEFT) {
++      Choose(-1);
++    } else if (act & X_INPUT_GAMEPAD_B) {
++      note_.clear();
++      if (page_ < 0) {
++        open = false;
++      } else {
++        page_ = -1;
++        selected_ = main_selected_;
++      }
++    }
++    if (open && (act || now - last_refresh_ > std::chrono::milliseconds(250))) {
++      last_refresh_ = now;
++      Refresh();
++    }
++  }
++  if (!open && view_.open) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    view_.open = false;
++  }
++
++  KeepOn();
++
++  // The game sees nothing while the menu is open, and never the buttons that
++  // opened or closed it.
++  if (open) {
++    hidden_ |= buttons;
++    std::memset(&pad, 0, sizeof(pad));
++  } else {
++    pad.buttons = uint16_t(buttons & ~hidden_);
++  }
++}
++
++}  // namespace xam
++}  // namespace kernel
++}  // namespace xe
+diff --git a/src/xenia/kernel/xam/cheat_menu.h b/src/xenia/kernel/xam/cheat_menu.h
+new file mode 100644
+index 0000000..bdc9fd3
+--- /dev/null
++++ b/src/xenia/kernel/xam/cheat_menu.h
+@@ -0,0 +1,83 @@
++/**
++ * XeniaSmooth: a cheat menu for the Call of Duty campaigns the user owns.
++ * Opened with BACK + D-pad up. Uses the games' own console commands.
++ */
++
++#ifndef XENIA_KERNEL_XAM_CHEAT_MENU_H_
++#define XENIA_KERNEL_XAM_CHEAT_MENU_H_
++
++#include <chrono>
++#include <cstdint>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include "xenia/hid/input.h"
++
++namespace xe {
++namespace kernel {
++namespace xam {
++
++class CheatMenu {
++ public:
++  struct Row {
++    std::string label;
++    std::string value;
++    bool on = false;
++  };
++  struct View {
++    bool open = false;
++    std::string title;
++    std::string note;
++    std::vector<Row> rows;
++    size_t selected = 0;
++  };
++
++  static CheatMenu& Get();
++
++  // Called on the guest thread that asks for the controller. May change what
++  // the game sees and may run the game's own functions.
++  void OnInput(uint32_t user_index, hid::X_INPUT_STATE* state);
++
++  // For the window that draws the menu.
++  View GetView();
++
++ private:
++  using Clock = std::chrono::steady_clock;
++
++  bool FindGame();
++  bool InLevel(uint32_t* entity, uint32_t* client);
++  bool FlagIsOn(size_t cheat);
++  bool SetFlag(size_t cheat, bool on);
++  void Send(const std::string& commands);
++  void Choose(int step);
++  void KeepOn();
++  void AllOff();
++  void Refresh();
++  std::string Fill(const char* commands) const;
++
++  std::mutex mutex_;
++  View view_;
++
++  const struct Game* game_ = nullptr;
++  Clock::time_point last_find_;
++  Clock::time_point last_keep_;
++  Clock::time_point last_refresh_;
++  int page_ = -1;
++  size_t selected_ = 0;
++  size_t main_selected_ = 0;
++  std::vector<size_t> choice_;
++  std::vector<bool> wanted_;
++  std::vector<std::string> weapons_;
++  std::string note_;
++  std::string last_sent_;
++  uint16_t previous_ = 0;
++  uint16_t hidden_ = 0;
++  Clock::time_point repeat_at_;
++};
++
++}  // namespace xam
++}  // namespace kernel
++}  // namespace xe
++
++#endif  // XENIA_KERNEL_XAM_CHEAT_MENU_H_
+diff --git a/src/xenia/kernel/xam/user_profile.cc b/src/xenia/kernel/xam/user_profile.cc
+index 95d2c4f..16614da 100644
+--- a/src/xenia/kernel/xam/user_profile.cc
++++ b/src/xenia/kernel/xam/user_profile.cc
+@@ -10,10 +10,17 @@
+ #include "xenia/kernel/xam/user_profile.h"
+ 
+ #include "third_party/fmt/include/fmt/format.h"
++#include "xenia/base/cvar.h"
+ #include "xenia/kernel/kernel_state.h"
+ #include "xenia/kernel/util/shim_utils.h"
+ #include "xenia/kernel/xam/xdbf/gpd_info.h"
+ 
++DEFINE_bool(local_live, false,
++            "Answer games as if profiles were signed in to Xbox Live, without "
++            "connecting to anything. For modes that only check for it, such as "
++            "playing against bots.",
++            "Live");
++
+ namespace xe {
+ namespace kernel {
+ namespace xam {
+diff --git a/src/xenia/kernel/xam/user_profile.h b/src/xenia/kernel/xam/user_profile.h
+index faa30ca..8315617 100644
+--- a/src/xenia/kernel/xam/user_profile.h
++++ b/src/xenia/kernel/xam/user_profile.h
+@@ -17,11 +17,14 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#include "xenia/base/cvar.h"
+ #include "xenia/kernel/xam/user_property.h"
+ #include "xenia/kernel/xam/xam.h"
+ #include "xenia/kernel/xam/xdbf/gpd_info_profile.h"
+ #include "xenia/kernel/xam/xdbf/gpd_info_title.h"
+ 
++DECLARE_bool(local_live);
++
+ namespace xe {
+ namespace kernel {
+ namespace xam {
+@@ -110,7 +113,9 @@ class UserProfile {
+ 
+   std::string name() const { return account_info_.GetGamertagString(); }
+   uint32_t signin_state() const {
+-    return static_cast<uint32_t>(SignInState::SignedInLocally);
++    return static_cast<uint32_t>(cvars::local_live
++                                     ? SignInState::SignedInToLive
++                                     : SignInState::SignedInLocally);
+   };
+   uint32_t type() const { return 1 | 2; /* local | online profile? */ }
+ 
+diff --git a/src/xenia/kernel/xam/xam_input.cc b/src/xenia/kernel/xam/xam_input.cc
+index b8b4f09..cbaa628 100644
+--- a/src/xenia/kernel/xam/xam_input.cc
++++ b/src/xenia/kernel/xam/xam_input.cc
+@@ -8,11 +8,13 @@
+  */
+ 
+ #include "xenia/base/logging.h"
++#include "xenia/base/pause_gate.h"
+ #include "xenia/emulator.h"
+ #include "xenia/hid/input.h"
+ #include "xenia/hid/input_system.h"
+ #include "xenia/kernel/kernel_state.h"
+ #include "xenia/kernel/util/shim_utils.h"
++#include "xenia/kernel/xam/cheat_menu.h"
+ #include "xenia/kernel/xam/xam_private.h"
+ #include "xenia/xbox.h"
+ 
+@@ -129,6 +131,7 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
+ 
+   // Games call this with a NULL state ptr, probably as a query.
+ 
++  xe::pause_gate::Wait();
+   uint32_t actual_user_index = user_index;
+   // chrispy: change this, logic is not right
+   if ((actual_user_index & XUserIndexAny) == XUserIndexAny ||
+@@ -152,6 +155,7 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
+   }
+ 
+   if (input_state && result == X_ERROR_SUCCESS) {
++    CheatMenu::Get().OnInput(user_index, input_state);
+     if (auto patch = kernel_state()->xmp_volume_patch()) {
+       patch->OnInputPoll(input_state->packet_number);
+     }
+diff --git a/src/xenia/kernel/xam/xam_net.cc b/src/xenia/kernel/xam/xam_net.cc
+index ba18a38..748e1ce 100644
+--- a/src/xenia/kernel/xam/xam_net.cc
++++ b/src/xenia/kernel/xam/xam_net.cc
+@@ -32,6 +32,8 @@
+ #include <sys/socket.h>
+ #endif
+ 
++DECLARE_bool(local_live);
++
+ namespace xe {
+ namespace kernel {
+ namespace xam {
+@@ -534,6 +536,17 @@ dword_result_t NetDll_XNetGetTitleXnAddr_entry(dword_t caller,
+ 
+   std::memset(addr_ptr->abOnline, 0, 20);
+ 
++  if (cvars::local_live) {
++    addr_ptr->inaOnline.s_addr = htonl(INADDR_LOOPBACK);
++    addr_ptr->wPortOnline = 3074;
++    std::memset(addr_ptr->abOnline, 0xCC, 20);
++    return XnAddrStatus::XNET_GET_XNADDR_ETHERNET |
++           XnAddrStatus::XNET_GET_XNADDR_DHCP |
++           XnAddrStatus::XNET_GET_XNADDR_GATEWAY |
++           XnAddrStatus::XNET_GET_XNADDR_DNS |
++           XnAddrStatus::XNET_GET_XNADDR_ONLINE;
++  }
++
+   return XnAddrStatus::XNET_GET_XNADDR_STATIC;
+ }
+ DECLARE_XAM_EXPORT1(NetDll_XNetGetTitleXnAddr, kNetworking, kStub);
+@@ -598,6 +611,11 @@ struct XEthernetStatus {
+ };
+ 
+ dword_result_t NetDll_XNetGetEthernetLinkStatus_entry(dword_t caller) {
++  if (cvars::local_live) {
++    return XEthernetStatus::XNET_ETHERNET_LINK_ACTIVE |
++           XEthernetStatus::XNET_ETHERNET_LINK_100MBPS |
++           XEthernetStatus::XNET_ETHERNET_LINK_FULL_DUPLEX;
++  }
+   return 0;
+ }
+ DECLARE_XAM_EXPORT1(NetDll_XNetGetEthernetLinkStatus, kNetworking, kStub);
+diff --git a/src/xenia/kernel/xam/xam_user.cc b/src/xenia/kernel/xam/xam_user.cc
+index e41e2c0..e6d4763 100644
+--- a/src/xenia/kernel/xam/xam_user.cc
++++ b/src/xenia/kernel/xam/xam_user.cc
+@@ -515,7 +515,7 @@ dword_result_t XamUserCheckPrivilege_entry(dword_t user_index, dword_t mask,
+   }
+ 
+   // If we deny everything, games should hopefully not try to do stuff.
+-  *out_value = 0;
++  *out_value = cvars::local_live ? 1 : 0;
+   return X_ERROR_SUCCESS;
+ }
+ DECLARE_XAM_EXPORT1(XamUserCheckPrivilege, kUserProfiles, kStub);
+diff --git a/src/xenia/kernel/xboxkrnl/xboxkrnl_video.cc b/src/xenia/kernel/xboxkrnl/xboxkrnl_video.cc
+index fbe18d3..d0a1f36 100644
+--- a/src/xenia/kernel/xboxkrnl/xboxkrnl_video.cc
++++ b/src/xenia/kernel/xboxkrnl/xboxkrnl_video.cc
+@@ -12,6 +12,7 @@
+ #include <cstring>
+ 
+ #include "xenia/base/logging.h"
++#include "xenia/base/pause_gate.h"
+ #include "xenia/emulator.h"
+ #include "xenia/gpu/graphics_system.h"
+ #include "xenia/kernel/kernel_state.h"
+@@ -474,6 +475,7 @@ void VdSwap_entry(
+     lpdword_t frontbuffer_ptr,  // ptr to frontbuffer address
+     lpdword_t texture_format_ptr, lpdword_t color_space_ptr, lpdword_t width,
+     lpdword_t height) {
++  xe::pause_gate::Wait();
+   // All of these parameters are REQUIRED.
+   assert(buffer_ptr);
+   assert(fetch_ptr);
+diff --git a/src/xenia/ui/presenter.cc b/src/xenia/ui/presenter.cc
+index b9fb202..4723c47 100644
+--- a/src/xenia/ui/presenter.cc
++++ b/src/xenia/ui/presenter.cc
+@@ -72,6 +72,8 @@ DEFINE_bool(fps_overlay, false,
+             "Show the frame rate in the top left corner of the window.",
+             "Display");
+ 
++DECLARE_bool(test_offscreen);
++
+ namespace xe {
+ namespace ui {
+ 
+@@ -223,7 +225,7 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+   // may still occur, for instance, if drawing to a composition surface in the
+   // OS (which will still be live even if the window goes outside any monitor).
+   // But a surface check still won't cause harm, for simplicity.
+-  if (!InSurfaceOnMonitorFromUIThread()) {
++  if (!cvars::test_offscreen && !InSurfaceOnMonitorFromUIThread()) {
+     return;
+   }
+ 
+diff --git a/src/xenia/ui/window_win.cc b/src/xenia/ui/window_win.cc
+index 7b94d4d..afbdb9a 100644
+--- a/src/xenia/ui/window_win.cc
++++ b/src/xenia/ui/window_win.cc
+@@ -10,8 +10,10 @@
+ #include "xenia/ui/window_win.h"
+ 
+ #include "xenia/base/assert.h"
++#include "xenia/base/cvar.h"
+ #include "xenia/base/filesystem.h"
+ #include "xenia/base/logging.h"
++#include "xenia/base/pause_gate.h"
+ #include "xenia/ui/surface_win.h"
+ 
+ // Must be included before Windows headers for things like NOMINMAX.
+@@ -23,9 +25,31 @@
+ #include <ShellScalingApi.h>
+ #include <dwmapi.h>
+ 
++DEFINE_transient_bool(
++    test_offscreen, false,
++    "For automated tests: opens the window outside the screen, never focused.",
++    "UI");
++
++DEFINE_transient_string(
++    host_window, "",
++    "Number of another program's window (HWND) to draw inside of. The emulator "
++    "then has no window of its own: the host decides about size, visibility "
++    "and full screen.",
++    "UI");
++
+ namespace xe {
+ namespace ui {
+ 
++// The window of the program the emulator is a part of, or null.
++static HWND GetHostWindow() {
++  static const HWND host = [] {
++    HWND hwnd = reinterpret_cast<HWND>(
++        uintptr_t(std::strtoull(cvars::host_window.c_str(), nullptr, 10)));
++    return hwnd && IsWindow(hwnd) ? hwnd : HWND(nullptr);
++  }();
++  return host;
++}
++
+ Win32Window::Win32Window(WindowedAppContext& app_context,
+                          const std::string_view title,
+                          uint32_t desired_logical_width,
+@@ -118,16 +142,27 @@ bool Win32Window::OpenImpl() {
+                                                 dpi_, USER_DEFAULT_SCREEN_DPI));
+   AdjustWindowRectangle(window_size_rect, window_style,
+                         BOOL(main_menu != nullptr), window_ex_style, dpi_);
++  const HWND host = GetHostWindow();
++  if (host) {
++    // Fill the host. It shows this part of its window once the game draws.
++    window_style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
++    window_ex_style = 0;
++    main_menu = nullptr;
++    GetClientRect(host, &window_size_rect);
++  }
+   // Create the window. Though WM_NCCREATE will assign to `hwnd_` too, still do
+   // the assignment here to handle the case of a failure after WM_NCCREATE, for
+   // instance.
+   hwnd_ = CreateWindowExW(
+-      window_ex_style, L"XeniaWindowClass",
++      window_ex_style |
++          (cvars::test_offscreen ? WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW : 0),
++      L"XeniaWindowClass",
+       reinterpret_cast<LPCWSTR>(xe::to_utf16(GetTitle()).c_str()), window_style,
+-      CW_USEDEFAULT, CW_USEDEFAULT,
++      host ? 0 : cvars::test_offscreen ? -8000 : CW_USEDEFAULT,
++      host ? 0 : cvars::test_offscreen ? -8000 : CW_USEDEFAULT,
+       window_size_rect.right - window_size_rect.left,
+-      window_size_rect.bottom - window_size_rect.top, nullptr, nullptr,
+-      hinstance, this);
++      window_size_rect.bottom - window_size_rect.top, host, nullptr, hinstance,
++      this);
+   if (!hwnd_) {
+     XELOGE("CreateWindowExW failed");
+     return false;
+@@ -147,7 +182,9 @@ bool Win32Window::OpenImpl() {
+       initial_monitor_dpi = monitor_dpi_x;
+     }
+   }
+-  if (dpi_ != initial_monitor_dpi) {
++  if (host) {
++    dpi_ = initial_monitor_dpi;
++  } else if (dpi_ != initial_monitor_dpi) {
+     dpi_ = initial_monitor_dpi;
+     WINDOWPLACEMENT initial_dpi_placement;
+     // Note that WINDOWPLACEMENT contains workspace coordinates, which are
+@@ -217,7 +254,7 @@ bool Win32Window::OpenImpl() {
+                  reinterpret_cast<LPARAM>(icon_));
+   }
+ 
+-  if (IsFullscreen()) {
++  if (IsFullscreen() && !host) {
+     // Go fullscreen after setting up everything related to the placement of the
+     // non-fullscreen window.
+     WindowDestructionReceiver destruction_receiver(this);
+@@ -232,7 +269,10 @@ bool Win32Window::OpenImpl() {
+   }
+ 
+   // Finally show the window.
+-  ShowWindow(hwnd_, SW_SHOWNORMAL);
++  if (!host) {
++    ShowWindow(hwnd_,
++               cvars::test_offscreen ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
++  }
+ 
+   // Report the initial actual state after opening, messages for which might
+   // have missed if they were processed during CreateWindowExW when the HWND was
+@@ -323,6 +363,9 @@ uint32_t Win32Window::GetLatestDpiImpl() const {
+ }
+ 
+ void Win32Window::ApplyNewFullscreen() {
++  if (GetHostWindow()) {
++    return;
++  }
+   // Various functions here may send messages that may result in the
+   // listeners being invoked, and potentially cause the destruction of the
+   // window or fullscreen being toggled from inside this function.
+@@ -419,6 +462,9 @@ void Win32Window::ApplyNewFullscreen() {
+ }
+ 
+ void Win32Window::ApplyNewDesiredLogicalSize() {
++  if (GetHostWindow()) {
++    return;
++  }
+   if (IsFullscreen()) {
+     // Update the placement that will be restored when exiting fullscreen, in
+     // the DPI it was saved with (the exit rescales it if the DPI has changed).
+@@ -545,6 +591,9 @@ void Win32Window::LoadAndApplyIcon(const void* buffer, size_t size,
+ }
+ 
+ void Win32Window::ApplyNewMainMenu(MenuItem* old_main_menu) {
++  if (GetHostWindow()) {
++    return;
++  }
+   if (IsFullscreen()) {
+     // The menu will be set when exiting fullscreen.
+     return;
+@@ -605,7 +654,11 @@ void Win32Window::ApplyNewCursorVisibility(
+                                                           : nullptr);
+ }
+ 
+-void Win32Window::FocusImpl() { SetFocus(hwnd_); }
++void Win32Window::FocusImpl() {
++  if (!cvars::test_offscreen && !GetHostWindow()) {
++    SetFocus(hwnd_);
++  }
++}
+ 
+ std::unique_ptr<Surface> Win32Window::CreateSurfaceImpl(
+     Surface::TypeFlags allowed_types) {
+@@ -617,7 +670,13 @@ std::unique_ptr<Surface> Win32Window::CreateSurfaceImpl(
+   return nullptr;
+ }
+ 
+-void Win32Window::RequestPaintImpl() { InvalidateRect(hwnd_, nullptr, false); }
++void Win32Window::RequestPaintImpl() {
++  InvalidateRect(hwnd_, nullptr, false);
++  if (cvars::test_offscreen) {
++    // Windows never repaints a window outside the screen by itself.
++    PostMessage(hwnd_, WM_APP + 0x4D, 0, 0);
++  }
++}
+ 
+ BOOL Win32Window::AdjustWindowRectangle(RECT& rect, DWORD style, BOOL menu,
+                                         DWORD ex_style, UINT dpi) const {
+@@ -1093,10 +1152,27 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam,
+   }
+ 
+   switch (message) {
++    case WM_APP + 0x50: {
++      // From the host program: 1 = hold the game, 0 = go on.
++      if (GetHostWindow()) {
++        xe::pause_gate::Set(wParam != 0);
++        XELOGI("Game {} by the host", wParam ? "held" : "continued");
++        return 0;
++      }
++    } break;
++
++    case WM_APP + 0x51: {
++      if (GetHostWindow()) {
++        xe::pause_gate::want_cheats = true;
++        return 0;
++      }
++    } break;
++
+     case WM_CLOSE:
+     // In case the Windows window was somehow forcibly destroyed without
+     // WM_CLOSE.
+     case WM_DESTROY: {
++      xe::pause_gate::Set(false);
+       if (cursor_auto_hide_timer_) {
+         DeleteTimerQueueTimer(nullptr, cursor_auto_hide_timer_, nullptr);
+         cursor_auto_hide_timer_ = nullptr;
+@@ -1178,6 +1254,13 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam,
+       return 0;
+     } break;
+ 
++    case WM_APP + 0x4D: {
++      if (cvars::test_offscreen) {
++        OnPaint();
++        return 0;
++      }
++    } break;
++
+     case WM_ERASEBKGND: {
+       if (HasSurface()) {
+         // Don't erase between paints because painting may be dropped if nothing
+diff --git a/tools/build/compile_shader_spirv.py b/tools/build/compile_shader_spirv.py
+index 2f7eb26..96e1473 100644
+--- a/tools/build/compile_shader_spirv.py
++++ b/tools/build/compile_shader_spirv.py
+@@ -12,6 +12,7 @@ Pipeline:
+ """
+ 
+ import os
++import shutil
+ import struct
+ import subprocess
+ import sys
+@@ -111,10 +112,18 @@ def main():
+             return 1
+ 
+         # Step 2: spirv-opt
+-        result = subprocess.run([
+-            spirv_opt, "-O", "-O", "--canonicalize-ids",
+-            glslang_spv, "-o", opt_spv,
+-        ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
++        # Local build without the Vulkan SDK: use the unoptimized (still valid)
++        # shaders. Only the Vulkan backend is affected.
++        have_tools = shutil.which(spirv_opt) and shutil.which(spirv_dis)
++        if not have_tools:
++            shutil.copyfile(glslang_spv, opt_spv)
++            open(dis_txt, "w").close()
++            spirv_opt = spirv_dis = None
++        if have_tools:
++            result = subprocess.run([
++                spirv_opt, "-O", "-O", "--canonicalize-ids",
++                glslang_spv, "-o", opt_spv,
++            ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+         if result.returncode != 0:
+             print(f"ERROR: spirv-opt failed for {src_name}", file=sys.stderr)
+             if result.stderr:
+@@ -122,8 +131,9 @@ def main():
+             return 1
+ 
+         # Step 3: spirv-dis
+-        result = subprocess.run([spirv_dis, "-o", dis_txt, opt_spv],
+-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
++        if have_tools:
++            result = subprocess.run([spirv_dis, "-o", dis_txt, opt_spv],
++                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+         if result.returncode != 0:
+             print(f"ERROR: spirv-dis failed for {src_name}", file=sys.stderr)
+             if result.stderr:

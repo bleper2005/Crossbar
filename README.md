@@ -1,0 +1,68 @@
+# Crossbar
+
+A console style menu for playing your own Xbox 360 games on a Windows PC. You control everything with a controller, and games run inside the menu instead of in a window of their own.
+
+**[Download the newest version](https://github.com/bleper2005/Crossbar/releases/latest)**
+
+![The games in the default style](docs/games.jpg)
+
+## What it does
+
+- Shows your games with their official artwork, saves, achievements and play time
+- Nine menu styles: a crossbar like on the PS3, the Xbox 360 dashboards from 2005 to 2012, Freestyle, Aurora and XeXMenu
+- A Guide on the Xbox button, in every game and in every style
+- **Your own games:** put `.iso` files into the `Games` folder, or pick files and folders from any drive in the menu
+- **USB drives:** loads games that a 360 installed on a USB drive, and copies, moves, backs up and deletes saves in both directions
+- **Automatic updates:** new versions, and better settings for single games as they are found. You can turn this off.
+
+![Saves on a USB drive](docs/usb.jpg)
+
+![Four of the nine styles](docs/styles.jpg)
+
+## Start
+
+1. Download `Crossbar-….zip` and unpack the folder where you want it, for example `D:\Crossbar`. Not into `Program Files`.
+2. Start `Crossbar.exe`. Windows may say that it does not know this program, because it is not signed: **More info**, then **Run anyway**.
+3. Put your `.iso` files into `Games`, or choose **Add Your Own Games**.
+
+Your first game creates a profile called "Player". You can change its name and picture in the menu.
+
+You need 64-bit Windows 10 or 11, a graphics card with DirectX 12, and best an Xbox controller. The menu also works with a keyboard: arrow keys, Enter, Esc, and Tab for options.
+
+There are no games here and no help with getting them. Use copies of discs you own.
+
+## Saves and USB drives
+
+| | |
+|---|---|
+| From a 360 to this PC | Copy the save to a USB drive on the 360, then **USB Drive**, **Saves on USB**, **Copy to This PC** |
+| From one PC to another | **Copy Saves to USB**, then the same as above on the other PC |
+| Back to a 360 | Only the original file the 360 made: **Back Up for the 360**, later **Put Back on USB**. A 360 does not accept saves that were played on a PC, because it signs its own. |
+
+Before Crossbar replaces or deletes a save, it puts a copy into `Save backups`. Every copy is read back and compared.
+
+## Updates
+
+Crossbar looks for a new release on this page when it starts. It checks the SHA-256 of every file and puts it in at the next start. The old version stays next to it as `.old`. Nothing about you or your games is sent.
+
+`games.json` has the settings for single games. If a game has problems, [open an issue](https://github.com/bleper2005/Crossbar/issues) with the name of the game, your graphics card and what you see.
+
+## The engine
+
+Games run in a changed version of [Xenia Canary](https://github.com/xenia-canary/xenia-canary) (BSD license). Thank you to everyone who works on it. What was changed and how to build it: [engine/README.md](engine/README.md). Please don't report problems with Crossbar to the Xenia project.
+
+## Build it yourself
+
+`cargo build --release` in this folder and in `loader`. `cargo test --release` runs the tests. `tools/release.py` makes the whole download. All sounds and the music are made by `tools/make_sounds.py` and `tools/make_sounds_360.py`.
+
+| Folder | What it is |
+|---|---|
+| `src` | The menu (Rust, wgpu) |
+| `loader` | Reads 360 installs from USB drives and turns them into checked `.iso` files |
+| `engine` | The changes to Xenia Canary |
+
+## License
+
+MIT, see [LICENSE](LICENSE). Font: M PLUS 1p (OFL). The engine and the libraries have their own licenses, which are in the download.
+
+Crossbar is not made, supported or approved by Microsoft, Sony, the Xenia project or the makers of the other menus. Xbox, Xbox 360 and PS3 are trademarks of their owners. The menus are drawn from scratch to look like the originals and contain none of their files.

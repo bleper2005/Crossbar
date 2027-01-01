@@ -1,0 +1,35 @@
+[package]
+name = "crossbar"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+ab_glyph = "0.2.33"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+cpal = "0.18.2"
+gilrs = "0.11.2"
+lewton = "0.10.2"
+png = "0.18.1"
+pollster = "1.0.3"
+resvg = "0.51.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+sha1 = "0.11.0"
+sha2 = "0.11.0"
+ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
+wgpu = "31.0.1"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_XboxController", "Win32_System_JobObjects", "Win32_System_IO", "Win32_System_Ioctl", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_System_Time", "Win32_Security", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Storage_Xps"] }
+winit = "0.30.13"
+zune-jpeg = "0.5.19"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.dev]
+opt-level = 2
+debug = 0
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+panic = "abort"

@@ -1,0 +1,14 @@
+CROSSBAR
+
+1. Put the whole Crossbar folder where you want it, for example D:\Crossbar. Not into "Program Files".
+2. Start Crossbar.exe. An Xbox controller works best. On a keyboard: arrow keys, Enter, Esc, and Tab for options.
+3. Put your own Xbox 360 games as .iso files into the folder "Games", or choose "Add Your Own Games" in the menu.
+
+Windows may say it does not know this program, because it is not signed. Click "More info", then "Run anyway".
+
+In a game, the Xbox button (or Home on the keyboard) opens the Guide. Back and Start held together close the game.
+Your saves and your profile are in the folder "Data". Backup copies are in "Save backups".
+
+There are no games in here. Use copies of discs you own.
+Crossbar is not made or supported by Microsoft, Sony or the Xenia project.
+Help and new versions: https://github.com/bleper2005/Crossbar

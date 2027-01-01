@@ -1,0 +1,11 @@
+{
+  "version": "1.0.0",
+  "parts": [],
+  "games": {
+    "415608CB": {
+      "name": "Modern Warfare 3",
+      "note": "On the first screens, move each slider once, then press A.",
+      "set": {}
+    }
+  }
+}

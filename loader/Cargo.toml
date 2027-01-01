@@ -1,0 +1,12 @@
+[package]
+name = "x360iso"
+version = "1.0.0"
+edition = "2021"
+description = "Turns Xbox 360 disc installs copied from a USB drive into checked ISO files"
+
+[dependencies]
+sha1 = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = true
