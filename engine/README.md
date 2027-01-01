@@ -7,6 +7,7 @@ What the patch changes:
 - Draws inside Crossbar's window (`--host_window`) and can hold the game while the Guide is open
 - Smoother pictures with the Direct3D 12 backend: graphics effects are prepared with several threads and saved ones before the game starts, and a level does not start black while its effects are missing
 - Creates a profile at the first start (`--first_profile_name`)
+- Changes what the buttons of the controller do, with working dead zones and weaker vibration (`--pad_setup`), and can use patches from any folder (`--patch_folder`)
 - A cheat menu for the campaigns of Black Ops and Modern Warfare 2 (Back + D-pad up)
 
 ## Build

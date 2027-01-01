@@ -25,7 +25,7 @@ impl Guide {
 }
 fn ask(title: &str, note: &str, a: Act) -> Leaf { Leaf { title: title.into(), note: note.into(), list: List { items: vec![Item::new(Pic::Icon("none"), "Yes", "", a), Item::new(Pic::Icon("none"), "No", "", Act::Stay)], sel: 1, pos: 1. } } }
 /// Modern Warfare 2 and Black Ops have a cheat menu in the emulator.
-fn has_cheats(id: u32) -> bool { matches!(id, 0x41560817 | 0x41560855) }
+pub(super) fn has_cheats(id: u32) -> bool { matches!(id, 0x41560817 | 0x41560855) }
 
 impl Menu {
     /// The button was pressed. In a game the main program calls guide_over instead.
@@ -50,7 +50,7 @@ impl Menu {
         let mut main = vec![]; if let Some(i) = now { main.push(it("play", if ps { "Resume Game" } else { "Resume" }, g.get(i).map_or(String::new(), |g| g.name.clone()), Act::Resume)); }
         let of = now.or_else(|| match self.item().act { Act::Play(i) | Act::GameInfo(i) => Some(i), _ => None }).or((!g.is_empty()).then_some(0)).filter(|i| g.get(*i).is_some_and(|g| !g.achievements.is_empty()));
         if let Some(i) = of { let p = g[i].points(); let mut t = it("trophies", if ps { "Trophies" } else { "Achievements" }, if now.is_some() { format!("{} of {}", p.2, p.3) } else { g[i].name.clone() }, Act::Open).id("ach"); t.kids = g[i].achievements.iter().enumerate().map(|(k, a)| Item::new(if a.badge.is_empty() { Pic::Icon(if a.done { "gold" } else { "locked" }) } else { Pic::Badge(i, k) }, a.name.clone(), format!("{} G", a.score), Act::TrophyInfo(i, k))).collect(); main.push(t); }
-        if let Some(i) = now { if self.cfg.cheat_menu && g.get(i).is_some_and(|g| has_cheats(g.id)) { main.push(it("cheat", "Cheat Menu", String::new(), Act::CheatsNow)); } main.push(if self.guide.snapped { it("camera", "Picture Saved", String::new(), Act::None).id("snap") } else { it("camera", "Take a Picture", String::new(), Act::Snap).id("snap") }); }
+        if let Some(i) = now { if self.cheats(i) && g.get(i).is_some_and(|g| has_cheats(g.id)) { main.push(it("cheat", "Cheat Menu", String::new(), Act::CheatsNow)); } main.push(if self.guide.snapped { it("camera", "Picture Saved", String::new(), Act::None).id("snap") } else { it("camera", "Take a Picture", String::new(), Act::Snap).id("snap") }); }
         let (s, _, n) = self.score(); let mut me = it("user", if ps { "Profile" } else { "Gamer Profile" }, self.lib.gamertag.clone(), Act::Open).id("me"); let t: u64 = self.cfg.played.values().sum();
         me.kids = vec![it("user", "Name", if self.lib.gamertag.is_empty() { "Player".into() } else { self.lib.gamertag.clone() }, Act::None), it("words", "Motto", if self.cfg.motto.is_empty() { "None".into() } else { self.cfg.motto.clone() }, Act::None), it("gold", "Gamerscore", s.to_string(), Act::None), it("trophies", "Achievements", n.to_string(), Act::None), it("clock", "Time Played", spent(t), Act::None)];
         if !ps { main.push(me.clone()); } if now.is_some() { main.push(if ps { it("power", "Quit Game", String::new(), Act::Ask(Box::new(Act::Leave))) } else { it("screen", self.leave_name(), String::new(), Act::Ask(Box::new(Act::Leave))) }); }

@@ -45,7 +45,7 @@ fn place(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 fn aside(p: &Path, end: &str) -> PathBuf { let mut n = p.file_name().unwrap_or_default().to_os_string(); n.push(end); p.with_file_name(n) }
 
-fn get(url: &str, limit: u64) -> Result<Vec<u8>> {
+pub fn get(url: &str, limit: u64) -> Result<Vec<u8>> {
     // a folder instead of GitHub, for tests
     if let Some(p) = url.strip_prefix("file:") { return fs::read(p); }
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider}; let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build(); // the encryption of Windows

@@ -170,7 +170,7 @@ index e2e67b2..3e94b3d 100644
                                     debug_info_flags_)) {
        function->set_status(Symbol::Status::kFailed);
 diff --git a/src/xenia/emulator.cc b/src/xenia/emulator.cc
-index 1ff5e5f..0eef213 100644
+index 1ff5e5f..15cdf7b 100644
 --- a/src/xenia/emulator.cc
 +++ b/src/xenia/emulator.cc
 @@ -44,7 +44,9 @@
@@ -183,7 +183,7 @@ index 1ff5e5f..0eef213 100644
  #include "xenia/kernel/xam/xam_ui.h"
  #include "xenia/kernel/xam/xdbf/spa_info.h"
  #include "xenia/kernel/xbdm/xbdm_module.h"
-@@ -72,6 +74,16 @@
+@@ -72,6 +74,20 @@
  #include "xenia/cpu/backend/a64/a64_backend.h"
  #endif  // XE_ARCH
  
@@ -191,6 +191,10 @@ index 1ff5e5f..0eef213 100644
 +              "If there is no profile at all, create one with this gamertag and "
 +              "sign it in before the game starts.",
 +              "Profiles");
++DEFINE_transient_path(
++    patch_folder, "",
++    "Use the folder \"patches\" in here instead of the one in the storage root.",
++    "General");
 +DEFINE_bool(finish_saved_shaders_first, true,
 +            "Prepare all saved shaders before the game starts, instead of "
 +            "while it is loading. The first start takes longer, but nothing is "
@@ -200,7 +204,17 @@ index 1ff5e5f..0eef213 100644
  DEFINE_double(time_scalar, 1.0,
                "Scalar used to speed or slow time (1x, 2x, 1/2x, etc).",
                "General");
-@@ -1831,6 +1843,17 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
+@@ -329,7 +345,8 @@ X_STATUS Emulator::Setup(
+   // Bring up the virtual filesystem used by the kernel.
+   file_system_ = std::make_unique<xe::vfs::VirtualFileSystem>();
+ 
+-  patcher_ = std::make_unique<xe::patcher::Patcher>(storage_root_);
++  patcher_ = std::make_unique<xe::patcher::Patcher>(
++      cvars::patch_folder.empty() ? storage_root_ : cvars::patch_folder);
+ 
+   XELOGI("{}: Initializing Kernel...", __func__);
+   // Shared kernel state.
+@@ -1831,6 +1848,17 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
      game_config_load_callback_loop_next_index_ = SIZE_MAX;
    }
  
@@ -218,7 +232,7 @@ index 1ff5e5f..0eef213 100644
    X_RESULT result = kernel_state_->ApplyTitleUpdate(module);
    if (XFAILED(result)) {
      XELOGE("Failed to apply title update! Cannot run module {}", path);
-@@ -2020,7 +2043,7 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
+@@ -2020,7 +2048,7 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
    if (graphics_system_) {
      on_shader_storage_initialization(true);
      graphics_system_->InitializeShaderStorage(
@@ -1024,6 +1038,66 @@ index b098f63..7227759 100644
  #include "xenia/emulator.h"
  #include "xenia/gpu/draw_util.h"
  #include "xenia/gpu/gpu_flags.h"
+diff --git a/src/xenia/hid/input_system.cc b/src/xenia/hid/input_system.cc
+index b5224f5..2923b22 100644
+--- a/src/xenia/hid/input_system.cc
++++ b/src/xenia/hid/input_system.cc
+@@ -14,6 +14,7 @@
+ #include "xenia/base/profiling.h"
+ #include "xenia/hid/hid_flags.h"
+ #include "xenia/hid/input_driver.h"
++#include "xenia/hid/pad_setup.h"
+ #include "xenia/kernel/util/shim_utils.h"
+ 
+ #ifdef XE_PLATFORM_WIN32
+@@ -32,6 +33,18 @@ DEFINE_double(
+     right_stick_deadzone_percentage, 0.0,
+     "Defines deadzone level for right stick. Allowed range [0.0-1.0].", "HID");
+ 
++DEFINE_transient_string(
++    pad_setup, "",
++    "Controller setup, for example a=b,b=a,dead_left=15,rumble=50,swap_sticks. "
++    "See pad_setup.h.",
++    "HID");
++
++// It never changes while a game runs.
++static const PadSetup& GetPadSetup() {
++  static const PadSetup setup(cvars::pad_setup);
++  return setup;
++}
++
+ InputSystem::InputSystem(xe::ui::Window* window) : window_(window) {
+ #ifdef XE_PLATFORM_WIN32
+   portal_ = std::make_unique<HardwarePortal>();
+@@ -126,6 +139,7 @@ X_RESULT InputSystem::GetState(uint32_t user_index, uint32_t flags,
+     if (result == X_ERROR_SUCCESS) {
+       UpdateUsedSlot(driver, user_index, true);
+       AdjustDeadzoneLevels(user_index, &out_state->gamepad);
++      GetPadSetup().Apply(&out_state->gamepad);
+ 
+       if (out_state->gamepad.buttons != 0) {
+         last_used_slot = user_index;
+@@ -169,6 +183,9 @@ X_RESULT InputSystem::GetKeystroke(uint32_t user_index, uint32_t flags,
+ 
+     if (result == X_ERROR_SUCCESS) {
+       last_used_slot = user_index;
++      if (!GetPadSetup().Apply(out_keystroke)) {
++        continue;
++      }
+       return result;
+     }
+ 
+@@ -256,6 +273,10 @@ X_INPUT_VIBRATION InputSystem::ModifyVibrationLevel(
+     X_INPUT_VIBRATION* vibration) {
+   X_INPUT_VIBRATION modified_vibration = *vibration;
+   if (cvars::vibration) {
++    modified_vibration.left_motor_speed =
++        GetPadSetup().Rumble(vibration->left_motor_speed);
++    modified_vibration.right_motor_speed =
++        GetPadSetup().Rumble(vibration->right_motor_speed);
+     return modified_vibration;
+   }
+ 
 diff --git a/src/xenia/hid/nop/nop_input_driver.cc b/src/xenia/hid/nop/nop_input_driver.cc
 index e17f746..98b7c8d 100644
 --- a/src/xenia/hid/nop/nop_input_driver.cc
@@ -1144,6 +1218,218 @@ index e17f746..98b7c8d 100644
  
  }  // namespace nop
  }  // namespace hid
+diff --git a/src/xenia/hid/pad_setup.h b/src/xenia/hid/pad_setup.h
+new file mode 100644
+index 0000000..f3b17ac
+--- /dev/null
++++ b/src/xenia/hid/pad_setup.h
+@@ -0,0 +1,206 @@
++/**
++ * XeniaSmooth: the controller setup of Crossbar.
++ *
++ * One line of words holds everything, separated by commas:
++ *   a=b            pressing A acts as B ("none" = does nothing)
++ *   dead_left=15   dead zone of the left stick in percent, same for dead_right
++ *   rumble=50      strength of the vibration in percent
++ *   swap_sticks, invert_look
++ * Buttons: up down left right start back ls rs lb rb a b x y lt rt
++ */
++#ifndef XENIA_HID_PAD_SETUP_H_
++#define XENIA_HID_PAD_SETUP_H_
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <cstdlib>
++#include <string>
++#include <string_view>
++#include <utility>
++
++#include "xenia/hid/input.h"
++
++namespace xe {
++namespace hid {
++
++class PadSetup {
++ public:
++  explicit PadSetup(std::string_view words) {
++    for (size_t i = 0; i < kCount; ++i) {
++      acts_as_[i] = int(i);
++    }
++    while (!words.empty()) {
++      const size_t end = words.find(',');
++      Read(words.substr(0, end));
++      if (end == std::string_view::npos) {
++        break;
++      }
++      words.remove_prefix(end + 1);
++    }
++  }
++
++  void Apply(X_INPUT_GAMEPAD* pad) const {
++    if (remap_) {
++      const uint16_t buttons = pad->buttons;
++      const int triggers[2] = {pad->left_trigger, pad->right_trigger};
++      uint16_t new_buttons = buttons & ~kAllButtons;
++      int new_triggers[2] = {0, 0};
++      for (size_t i = 0; i < kCount; ++i) {
++        // How reach it is pressed: triggers 0 to 255, buttons all or nothing.
++        const int pressed = i >= kFirstTrigger ? triggers[i - kFirstTrigger]
++                            : buttons & kButtons[i].bit ? 255
++                                                        : 0;
++        const int to = acts_as_[i];
++        if (to < 0 || !pressed) {
++          continue;
++        }
++        if (size_t(to) >= kFirstTrigger) {
++          int& trigger = new_triggers[to - kFirstTrigger];
++          trigger = std::max(trigger, pressed);
++        } else if (pressed > X_INPUT_GAMEPAD_TRIGGER_THRESHOLD) {
++          new_buttons |= kButtons[to].bit;
++        }
++      }
++      pad->buttons = new_buttons;
++      pad->left_trigger = uint8_t(new_triggers[0]);
++      pad->right_trigger = uint8_t(new_triggers[1]);
++    }
++    int lx = pad->thumb_lx, ly = pad->thumb_ly;
++    int rx = pad->thumb_rx, ry = pad->thumb_ry;
++    // The dead zones belong to the real sticks, so they come before the swap.
++    DeadZone(dead_left_, &lx, &ly);
++    DeadZone(dead_right_, &rx, &ry);
++    if (swap_sticks_) {
++      std::swap(lx, rx);
++      std::swap(ly, ry);
++    }
++    if (invert_look_) {
++      ry = std::min(-ry, 32767);
++    }
++    pad->thumb_lx = int16_t(lx);
++    pad->thumb_ly = int16_t(ly);
++    pad->thumb_rx = int16_t(rx);
++    pad->thumb_ry = int16_t(ry);
++  }
++
++  // Menus often read keys instead. False = this key does nothing.
++  bool Apply(X_INPUT_KEYSTROKE* key) const {
++    const uint16_t code = key->virtual_key;
++    if (swap_sticks_ && code >= 0x5820 && code <= 0x5837 && (code & 0xF) < 8) {
++      key->virtual_key = uint16_t(code ^ 0x10);
++      return true;
++    }
++    for (size_t i = 0; remap_ && i < kCount; ++i) {
++      if (kButtons[i].key == code) {
++        if (acts_as_[i] < 0) {
++          return false;
++        }
++        key->virtual_key = kButtons[acts_as_[i]].key;
++        break;
++      }
++    }
++    return true;
++  }
++
++  uint16_t Rumble(uint16_t speed) const {
++    return uint16_t(uint32_t(speed) * rumble_ / 100);
++  }
++
++ private:
++  struct Button {
++    std::string_view name;
++    uint16_t bit;
++    uint16_t key;
++  };
++  static constexpr size_t kCount = 16;
++  static constexpr size_t kFirstTrigger = 14;
++  static constexpr uint16_t kAllButtons = 0xF3FF;
++  static constexpr std::array<Button, kCount> kButtons = {{
++      {"up", 0x0001, 0x5810},
++      {"down", 0x0002, 0x5811},
++      {"left", 0x0004, 0x5812},
++      {"right", 0x0008, 0x5813},
++      {"start", 0x0010, 0x5814},
++      {"back", 0x0020, 0x5815},
++      {"ls", 0x0040, 0x5816},
++      {"rs", 0x0080, 0x5817},
++      {"lb", 0x0100, 0x5805},
++      {"rb", 0x0200, 0x5804},
++      {"a", 0x1000, 0x5800},
++      {"b", 0x2000, 0x5801},
++      {"x", 0x4000, 0x5802},
++      {"y", 0x8000, 0x5803},
++      {"lt", 0, 0x5806},
++      {"rt", 0, 0x5807},
++  }};
++
++  static int Find(std::string_view name) {
++    for (size_t i = 0; i < kCount; ++i) {
++      if (kButtons[i].name == name) {
++        return int(i);
++      }
++    }
++    return -1;
++  }
++
++  void Read(std::string_view word) {
++    if (word == "swap_sticks") {
++      swap_sticks_ = true;
++      return;
++    }
++    if (word == "invert_look") {
++      invert_look_ = true;
++      return;
++    }
++    const size_t middle = word.find('=');
++    if (middle == std::string_view::npos) {
++      return;
++    }
++    const std::string_view name = word.substr(0, middle);
++    const std::string value(word.substr(middle + 1));
++    const int number = std::clamp(std::atoi(value.c_str()), 0, 100);
++    if (name == "dead_left") {
++      dead_left_ = std::min(number, 90) / 100.0;
++    } else if (name == "dead_right") {
++      dead_right_ = std::min(number, 90) / 100.0;
++    } else if (name == "rumble") {
++      rumble_ = uint32_t(number);
++    } else if (const int from = Find(name); from >= 0) {
++      const int to = Find(value);
++      if (to >= 0 || value == "none") {
++        acts_as_[from] = to;
++        remap_ = true;
++      }
++    }
++  }
++
++  // Nothing happens inside the zone. Outside it starts at zero again, so slow
++  // movements stay possible, and the full way still gives the full speed.
++  static void DeadZone(double zone, int* x, int* y) {
++    if (zone <= 0.0) {
++      return;
++    }
++    const double reach = std::min(std::hypot(*x, *y) / 32767.0, 1.4143);
++    const double scale = reach <= zone ? 0.0
++                         : reach >= 1.0
++                             ? 1.0
++                             : (reach - zone) / (1.0 - zone) / reach;
++    *x = std::clamp(int(std::lround(*x * scale)), -32768, 32767);
++    *y = std::clamp(int(std::lround(*y * scale)), -32768, 32767);
++  }
++
++  std::array<int, kCount> acts_as_;
++  bool remap_ = false;
++  bool swap_sticks_ = false;
++  bool invert_look_ = false;
++  double dead_left_ = 0.0;
++  double dead_right_ = 0.0;
++  uint32_t rumble_ = 100;
++};
++
++}  // namespace hid
++}  // namespace xe
++
++#endif  // XENIA_HID_PAD_SETUP_H_
 diff --git a/src/xenia/kernel/kernel_state.cc b/src/xenia/kernel/kernel_state.cc
 index 536260f..f0566d0 100644
 --- a/src/xenia/kernel/kernel_state.cc
@@ -2340,6 +2626,19 @@ index 7b94d4d..afbdb9a 100644
      case WM_ERASEBKGND: {
        if (HasSurface()) {
          // Don't erase between paints because painting may be dropped if nothing
+diff --git a/third_party/FidelityFX-FSR b/third_party/FidelityFX-FSR
+--- a/third_party/FidelityFX-FSR
++++ b/third_party/FidelityFX-FSR
+@@ -1 +1 @@
+-Subproject commit a21ffb8f6c13233ba336352bdff293894c706575
++Subproject commit a21ffb8f6c13233ba336352bdff293894c706575-dirty
+diff --git a/third_party/xbyak_aarch64 b/third_party/xbyak_aarch64
+index 59c6a7e..77ea846 160000
+--- a/third_party/xbyak_aarch64
++++ b/third_party/xbyak_aarch64
+@@ -1 +1 @@
+-Subproject commit 59c6a7e7368cd2dbb07c46abe83239ace4d58849
++Subproject commit 77ea846b624dee4582f8050d9a235d9d2c07b403-dirty
 diff --git a/tools/build/compile_shader_spirv.py b/tools/build/compile_shader_spirv.py
 index 2f7eb26..96e1473 100644
 --- a/tools/build/compile_shader_spirv.py

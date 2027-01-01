@@ -1,6 +1,6 @@
 # Crossbar
 
-A console style menu for playing your own Xbox 360 games on a Windows PC. You control everything with a controller, and games run inside the menu instead of in a window of their own.
+Play your own Xbox 360 games on a Windows PC. Crossbar has an engine with fixes for the games and a console style menu around it. You control everything with a controller, and games run inside the menu instead of in a window of their own.
 
 **[Download the newest version](https://github.com/bleper2005/Crossbar/releases/latest)**
 
@@ -13,11 +13,18 @@ A console style menu for playing your own Xbox 360 games on a Windows PC. You co
 - A Guide on the Xbox button, in every game and in every style
 - **Your own games:** put `.iso` files into the `Games` folder, pick files and folders from any drive in the menu, or drop them onto the window
 - **USB drives:** loads games that a 360 installed on a USB drive, and copies, moves, backs up and deletes saves in both directions
-- **Settings for each game** (Y, then **Game Settings**): resolution, smooth edges, sharpening, distant ground, picture shape and vibration. They are used from the next start of that game.
+- **Runs the games better:** the built-in engine is a changed version of Xenia Canary. Graphics effects are prepared before you need them, so levels do not start black and the picture stays smooth.
+- **A page for every game** (Y, then **Game Page**): achievements, saves, pictures, controller, cheats, patches and settings in one place
+- **Controller Setup:** choose what every button does, dead zones for the sticks, camera direction and vibration, for all games or only one
+- **Patches:** gets the patches of the Xenia community for a game and only shows the ones that fit your disc. All of them are off until you turn them on.
+- **Cheat menu** in the campaigns of Black Ops and Modern Warfare 2
+- **Settings for each game:** resolution, smooth edges, sharpening, distant ground, picture shape, and two that can fix wrong light or missing things. They are used from the next start of that game.
 - **Desktop shortcuts** for single games, with their cover as the icon
 - **Favorites and order:** put the games you like first, and sort the rest by last played, name or time played
 - **Pictures:** take one in the Guide, look at them in the menu, and use them as covers or backgrounds. Your own covers go into the `Covers` folder.
 - **Automatic updates:** new versions, and better settings for single games as they are found. You can turn this off.
+
+![The page of a game](docs/page.jpg)
 
 ![Saves on a USB drive](docs/usb.jpg)
 
@@ -29,7 +36,7 @@ A console style menu for playing your own Xbox 360 games on a Windows PC. You co
 
 1. Download `Crossbar-….zip` and unpack the folder where you want it, for example `D:\Crossbar`. Not into `Program Files`.
 2. Start `Crossbar.exe`. Windows may say that it does not know this program, because it is not signed: **More info**, then **Run anyway**.
-3. Put your `.iso` files into `Games`, or choose **Add Your Own Games**.
+3. A short setup helps you with the menu style, your games and the controller. Put your `.iso` files into `Games`, or choose **Add Your Own Games**.
 
 Your first game creates a profile called "Player". You can change its name and picture in the menu.
 
@@ -54,6 +61,8 @@ After each game, Crossbar also keeps a copy of every save that changed, and the 
 ## Updates
 
 Crossbar looks for a new release on this page when it starts. It checks the SHA-256 of every file and puts it in at the next start. The old version stays next to it as `.old`. Nothing about you or your games is sent.
+
+If you press **Look for Patches Online**, Crossbar gets the patches for that game from [xenia-canary/game-patches](https://github.com/xenia-canary/game-patches). They are made by other people and are not part of Crossbar.
 
 `games.json` has the settings for single games. If a game has problems, press Y on it and choose **Problem Report**. Crossbar saves a text file with your version, graphics card and the log of the engine, without names, folders or your profile. Post it on [Discord](https://discord.gg/CGwVmkdeP6) and say what you see.
 

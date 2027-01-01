@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.0 (January 1, 2027)
+- Controller Setup: change what every button does, set dead zones for both sticks, swap the sticks, turn the camera around and choose how strong the vibration is. Every game can have its own setup, and a test page shows what your controller does.
+- Game pages: everything about a game in one place. Achievements, saved games, pictures, controller, cheats, patches and settings. Press Y on a game, then Game Page.
+- Patches: Crossbar finds the patches of the Xenia community for a game and only shows the ones that fit your disc. Each one can be turned on and off.
+- The cheat menu can be turned off for a single game.
+- New game settings that can fix problems: Light Fix for places that are too bright or too dark, and Exact Graphics for missing or dark things.
+- A short setup at the first start helps with the menu style, your games and the controller.
+- Fixed: dead zones in the engine only worked to the right and up.
+
 ## 1.8.0 (January 1, 2027)
 - Delete Loaded Games: clears games off a USB drive once their .iso files are on this PC. Saves and games that were not loaded yet stay on it.
 - Installs that the 360 did not finish can be deleted in Crossbar too.
