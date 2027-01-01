@@ -27,13 +27,13 @@ pub struct Config {
     /// seconds played per title number, counted by this program
     pub played: BTreeMap<String, u64>,
     /// By file name: names given in the menu, and when a game was last started (for discs that share one title number).
-    pub names: BTreeMap<String, String>, pub last: BTreeMap<String, u64>, /** settings of single games, see tune.rs */ pub tuned: BTreeMap<String, crate::tune::Set>,
+    pub names: BTreeMap<String, String>, pub last: BTreeMap<String, u64>, /** file names of the games that come first */ pub favorites: Vec<String>, /** of the game list: 0 = last played, 1 = name, 2 = time played */ pub order: usize, /** settings of single games, see tune.rs */ pub tuned: BTreeMap<String, crate::tune::Set>,
     #[serde(skip)] pub file: PathBuf, /** the folder of the settings */ #[serde(skip)] pub home: PathBuf,
 }
 impl Default for Config {
     fn default() -> Self {
         Self { xenia: PathBuf::new(), game_folders: vec!["Games".into()], isos: vec![], updates: true, version: String::new(), extra_args: vec![], dash: 0, music360: 0, colour: 0, daylight: true, sparkles: true,
-            music: 4, sounds: 7, window: false, cheat_menu: true, clock24: false, intro: true, motto: String::new(), engine: PathBuf::new(), usb_speed: 27e6, usb_check: 200e6, unfinished: PathBuf::new(), usb_folders: vec![], played: BTreeMap::new(), names: BTreeMap::new(), last: BTreeMap::new(), tuned: BTreeMap::new(), file: PathBuf::new(), home: PathBuf::new() }
+            music: 4, sounds: 7, window: false, cheat_menu: true, clock24: false, intro: true, motto: String::new(), engine: PathBuf::new(), usb_speed: 27e6, usb_check: 200e6, unfinished: PathBuf::new(), usb_folders: vec![], played: BTreeMap::new(), favorites: vec![], order: 0, names: BTreeMap::new(), last: BTreeMap::new(), tuned: BTreeMap::new(), file: PathBuf::new(), home: PathBuf::new() }
     }
 }
 impl Config {

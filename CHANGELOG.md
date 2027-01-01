@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0 (January 1, 2027)
+- Favorites: press Y on a game, then Add to Favorites. They come first in the list.
+- Order of Games in Settings: last played, name or time played.
+
 ## 1.2.0 (January 1, 2027)
 - Take a Picture in the Guide saves a picture of the game.
 - See the pictures of a game in the menu: press Y on it, then Pictures.
