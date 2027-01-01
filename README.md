@@ -2,6 +2,8 @@
 
 Play your own Xbox 360 games on a Windows PC. Crossbar has an engine with fixes for the games and a console style menu around it. You control everything with a controller, and games run inside the menu instead of in a window of their own.
 
+> **Crossbar is not for piracy.** Only use copies of discs you own. There are no games here, and no help with finding any.
+
 **[Download the newest version](https://github.com/bleper2005/Crossbar/releases/latest)**
 
 ![The games in the default style](docs/games.jpg)
@@ -42,7 +44,7 @@ Your first game creates a profile called "Player". You can change its name and p
 
 You need 64-bit Windows 10 or 11, a graphics card with DirectX 12, and best an Xbox controller. The menu also works with a keyboard: arrow keys, Enter, Esc, and Tab for options. F11 switches between the full screen and a window.
 
-There are no games here and no help with getting them. Use copies of discs you own.
+
 
 ## Saves and USB drives
 
