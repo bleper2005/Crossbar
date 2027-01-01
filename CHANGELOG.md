@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0 (January 1, 2027)
+- Original Xbox games: Crossbar plays .iso files of the first Xbox too, in every menu style and with the Guide, pictures, controller setup, save backups and USB copies of saves. Tested so far with Grand Theft Auto III, other games may have problems.
+- These games are as sharp as your screen, and fill a wide screen if they can.
+- No unpacking needed and no files from a console.
+- Crossbar says more clearly that it is only for copies of discs you own.
+
 ## 2.0.0 (January 1, 2027)
 - Controller Setup: change what every button does, set dead zones for both sticks, swap the sticks, turn the camera around and choose how strong the vibration is. Every game can have its own setup, and a test page shows what your controller does.
 - Game pages: everything about a game in one place. Achievements, saved games, pictures, controller, cheats, patches and settings. Press Y on a game, then Game Page.

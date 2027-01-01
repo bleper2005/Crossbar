@@ -71,7 +71,7 @@ pub fn scan(at: &Places, games: &[Game]) -> Usb {
             else { u.others.push(Other { what: what(h.kind), title: if h.name.is_empty() { stem(&f) } else { h.name }, game, size, when, big: size > 1 << 30 || data_of(&f).exists(), path: f }); }
         } } } }
         for g in dirs(&d.root.join(FOLDER)) { let n = stem(&g); let Some(id) = n.get(..8).and_then(|n| u32::from_str_radix(n, 16).ok()) else { continue }; let game = known(id, n.get(8..).unwrap_or("").trim_start_matches([' ', '-']));
-            for s in dirs(&g) { if stem(&s).ends_with(".new") { continue; } let (size, when) = size_of(&s); u.saves.push(UsbSave { id, game: game.clone(), title: shown(&stem(&s)), file: stem(&s), size, when, console: false, path: s }); } }
+            for s in dirs(&g) { if stem(&s).ends_with(".new") { continue; } let (size, when) = size_of(&s); u.saves.push(UsbSave { id, game: game.clone(), title: crate::xbox::save_name(&s).unwrap_or_else(|| shown(&stem(&s))), file: stem(&s), size, when, console: false, path: s }); } }
     }
     u.saves.sort_by_key(|s| (s.game.clone(), std::cmp::Reverse(s.when))); u.others.sort_by_key(|o| (o.what, o.game.clone(), o.title.clone())); u.kept = kept(&at.kept()); u
 }
@@ -141,8 +141,9 @@ fn read_usb(s: &UsbSave, who: u64) -> Result<Source, Trouble> {
     let mut files = vec![]; all(&s.path, "", &mut files)?; if files.is_empty() { return failed("This save is empty."); } let header = fs::read(beside(&s.path)).ok().filter(|h| h.len() > 0x1800).map(|h| stfs::header_for(&h, who, &s.file)).unwrap_or_default(); Ok(Source { files, header, when })
 }
 fn to_pc(at: &Places, s: &UsbSave, force: Option<bool>) -> Result<bool, Trouble> {
-    if at.me.as_os_str().is_empty() { return failed("There is no profile on this PC yet. Start any game once, then try again."); }
-    let src = read_usb(s, at.who())?; let title = at.me.join(format!("{:08X}", s.id)); let to = title.join("00000001").join(&s.file); let tmp = workplace(&title);
+    let old = crate::xbox::is_old(s.id); if old && s.console { return failed("This save of an original Xbox game comes from a 360 and can't be used here."); }
+    if !old && at.me.as_os_str().is_empty() { return failed("There is no profile on this PC yet. Start any Xbox 360 game once, then try again."); }
+    let src = read_usb(s, at.who())?; let (title, to) = if old { let a = crate::xbox::all_saves(&at.home); let t = a.join(format!("{:08x}", s.id)).join(&s.file); (a, t) } else { let t = at.me.join(format!("{:08X}", s.id)); let to = t.join("00000001").join(&s.file); (t, to) }; let tmp = workplace(&title);
     let r = (|| -> Result<bool, Trouble> {
         for (n, b) in &src.files { let p = tmp.join(n); fs::create_dir_all(p.parent().unwrap())?; write(&p, b, Some(src.when))?; }
         if to.exists() { if same(&tmp, &to) { return Ok(false); } if force.is_none() { return Err(Trouble::Replace(time(&to), s.when, true)); } if force == Some(false) && time(&to) > s.when + 3 { return Err(Trouble::Replace(time(&to), s.when, true)); } backup(at, &s.game, &to, &header_of(&to), s.id)?; }
@@ -218,6 +219,13 @@ mod tests {
         let b = bench("b"); let p = console(&b, b"from the 360"); let before = fs::read(&p).unwrap(); let u = scan(&b.at, &[]); assert_eq!(u.saves.len(), 1); let s = u.saves[0].clone(); assert!(s.console && s.game == "Test Game" && s.title == "A test save");
         run(&b.at, &Job::ToPc(s.clone(), false), false).unwrap(); let m = Mine { path: b.at.me.join("41560817/00000001/savegame.svg"), id: s.id, game: s.game.clone() }; assert_eq!(text(&m), b"from the 360"); assert_eq!(fs::read(&p).unwrap(), before);
         run(&b.at, &Job::DeleteUsb(p.clone(), false), false).unwrap(); assert!(!p.exists()); let k = scan(&b.at, &[]).kept; assert_eq!(k.len(), 1); run(&b.at, &Job::PutBack(k[0].path.clone(), None), false).unwrap(); assert_eq!(fs::read(&p).unwrap(), before);
+    }
+    #[test] fn original_xbox() {
+        let b = bench("x"); let id = 0x5454000E; let p = crate::xbox::all_saves(&b.at.home).join("5454000e").join("0A1B2C3D4E5F"); fs::create_dir_all(&p).unwrap(); let meta: Vec<u8> = [0xFEFFu16].into_iter().chain("Name=My Ünit\r\n".encode_utf16()).flat_map(u16::to_le_bytes).collect(); write(&p.join("SaveMeta.xbx"), &meta, None).unwrap(); write(&p.join("data"), b"one", None).unwrap();
+        let l = crate::xbox::saves(&b.at.home, id); assert_eq!(l.len(), 1); assert_eq!(l[0].name, "My Ünit"); let m = Mine { path: l[0].path.clone(), id, game: "An Old Game".into() }; let read = || fs::read(p.join("data")).unwrap();
+        assert!(automatic(&b.at, &m, 3).unwrap() && !automatic(&b.at, &m, 3).unwrap()); run(&b.at, &Job::ToUsb(m.clone(), None, false), false).unwrap(); write(&p.join("data"), b"two", None).unwrap(); let c = backups_of(&b.at, &m); assert_eq!(c.len(), 1);
+        run(&b.at, &Job::Restore(m.clone(), c[0].1.clone()), true).unwrap(); assert_eq!(read(), b"one"); run(&b.at, &Job::DeleteMine(m.clone()), true).unwrap(); assert!(!p.exists()); let none = Places { me: PathBuf::new(), ..b.at.clone() }; // works without a 360 profile
+        let u = scan(&none, &[]); assert_eq!((u.saves.len(), u.saves[0].title.as_str(), u.saves[0].game.as_str()), (1, "My Ünit", "An Old Game")); run(&none, &Job::ToPc(u.saves[0].clone(), false), false).unwrap(); assert_eq!(read(), b"one"); assert_eq!(dirs(&crate::xbox::all_saves(&b.at.home)).len(), 1);
     }
     #[test] fn damaged_changes_nothing() { let b = bench("c"); let m = save(&b, b"good", 1_700_000_000); let p = console(&b, &[9; 20000]); let mut x = fs::read(&p).unwrap(); let n = x.len() - 100; x[n] ^= 1; x[n - 5000] ^= 4; fs::write(&p, x).unwrap(); let s = scan(&b.at, &[]).saves[0].clone(); assert!(matches!(run(&b.at, &Job::ToPc(s.clone(), true), true), Err(Trouble::Failed(_)))); assert_eq!(text(&m), b"good"); assert!(p.exists()); assert!(!dirs(&b.at.me.join("41560817")).iter().any(|d| stem(d).starts_with("Crossbar new"))); }
     #[test] fn a_file_is_locked_for_a_moment() { let b = bench("e"); let m = save(&b, b"old", 1_700_000_000); console(&b, b"new"); let s = scan(&b.at, &[]).saves[0].clone(); use std::os::windows::fs::OpenOptionsExt; let f = fs::OpenOptions::new().read(true).share_mode(1).open(m.path.join("savegame.svg")).unwrap();

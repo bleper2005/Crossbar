@@ -41,7 +41,7 @@ pub fn hash(b: &[u8]) -> String { Sha256::digest(b).iter().map(|x| format!("{x:0
 
 /// The only files an update can replace.
 fn place(dir: &Path, name: &str) -> Option<PathBuf> {
-    match name { "app" => Some(dir.join("Crossbar.exe")), "engine" => Some(dir.join("engine").join("Crossbar Engine.exe")), "loader" => Some(dir.join("engine").join("x360iso.exe")), _ => None }
+    match name { "app" => Some(dir.join("Crossbar.exe")), "engine" => Some(dir.join("engine").join("Crossbar Engine.exe")), "loader" => Some(dir.join("engine").join("x360iso.exe")), "xbox" => Some(dir.join("engine").join(crate::xbox::PACK)), _ => None }
 }
 fn aside(p: &Path, end: &str) -> PathBuf { let mut n = p.file_name().unwrap_or_default().to_os_string(); n.push(end); p.with_file_name(n) }
 
@@ -53,7 +53,7 @@ pub fn get(url: &str, limit: u64) -> Result<Vec<u8>> {
     let r = a.get(url).call().map_err(Error::other)?; let mut b = vec![]; r.into_body().into_with_config().limit(limit).reader().read_to_end(&mut b)?; Ok(b)
 }
 
-pub enum Found { /** nothing new */ Same, /** only fixes for games */ Games, /** the files are ready and are put in place at the next start */ Ready(String) }
+pub enum Found { /** nothing new */ Same, /** only fixes for games */ Games, /** the engine for original Xbox games, ready to use */ Xbox, /** the files are ready and are put in place at the next start */ Ready(String) }
 
 /// Looks for something new and downloads it. Nothing that is in use changes here.
 pub fn check(dir: &Path, from: &str) -> Result<Found> {
@@ -62,15 +62,20 @@ pub fn check(dir: &Path, from: &str) -> Result<Found> {
     let mut out = Found::Same;
     let list = serde_json::to_vec_pretty(&Feed { parts: vec![], ..f.clone() }).unwrap(); let p = dir.join("games.json");
     if !newer(env!("CARGO_PKG_VERSION"), &f.version) && serde_json::to_string(&games(dir)).ok() != serde_json::to_string(&f.games).ok() { let t = aside(&p, ".new"); fs::write(&t, &list)?; fs::rename(&t, &p)?; out = Found::Games; }
+    let load = |x: &Part| -> Result<Vec<u8>> {
+        if x.size > LIMIT { return Err(Error::other("the update is too big")); } if x.file.contains("..") || x.file.contains(':') { return Err(Error::other("a wrong address in the update list")); }
+        let b = get(&if from.is_empty() { format!("{FILES}{}", x.file) } else { format!("{from}/{}", x.file) }, x.size + 1)?; if b.len() as u64 != x.size || hash(&b) != x.sha256 { return Err(Error::other("the download is damaged")); } Ok(b)
+    };
+    if f.version == env!("CARGO_PKG_VERSION") { // versions before 2.1 did not know this file, so an update from them comes without it
+        if let Some((x, to)) = f.parts.iter().find(|x| x.name == "xbox").and_then(|x| Some((x, place(dir, "xbox")?))).filter(|x| !x.1.exists()) { let t = aside(&to, ".new"); fs::create_dir_all(dir.join("engine"))?; fs::write(&t, load(x)?)?; fs::rename(&t, &to)?; return Ok(Found::Xbox); }
+    }
     if !newer(&f.version, env!("CARGO_PKG_VERSION")) { return Ok(out); }
     let (mut all, mut have) = (vec![], 0);
     for x in &f.parts {
-        let Some(to) = place(dir, &x.name) else { continue }; if x.size > LIMIT { return Err(Error::other("the update is too big")); }
+        let Some(to) = place(dir, &x.name) else { continue };
         if fs::read(&to).is_ok_and(|b| hash(&b) == x.sha256) { have += 1; continue; } // already the right one
         let t = aside(&to, ".update"); if !fs::read(&t).is_ok_and(|b| hash(&b) == x.sha256) {
-            if x.file.contains("..") || x.file.contains(':') { return Err(Error::other("a wrong address in the update list")); }
-            let b = get(&if from.is_empty() { format!("{FILES}{}", x.file) } else { format!("{from}/{}", x.file) }, x.size + 1)?;
-            if b.len() as u64 != x.size || hash(&b) != x.sha256 { return Err(Error::other("the download is damaged")); } fs::write(&t, &b)?; }
+            fs::write(&t, load(x)?)?; }
         all.push((x.name.clone(), x.sha256.clone()));
     }
     if all.is_empty() { return Ok(if have > 0 { out } else { Found::Same }); }
@@ -116,6 +121,10 @@ mod tests {
     }
     #[test] fn damaged_download() { let (r, a) = release("r2", "99.0", b"new app", b"new engine", true); let d = installed("i2"); assert!(check(&d, &a).is_err()); assert!(install(&d).is_none()); assert_eq!(fs::read(d.join("Crossbar.exe")).unwrap(), b"old app"); let _ = (fs::remove_dir_all(r), fs::remove_dir_all(d)); }
     #[test] fn changed_after_download() { let (r, a) = release("r3", "99.0", b"new app", b"new engine", false); let d = installed("i3"); check(&d, &a).unwrap(); fs::write(d.join("engine/Crossbar Engine.exe.update"), b"bad").unwrap(); assert!(install(&d).is_none()); assert_eq!(fs::read(d.join("Crossbar.exe")).unwrap(), b"old app"); let _ = (fs::remove_dir_all(r), fs::remove_dir_all(d)); }
+    #[test] fn the_engine_for_xbox_games_comes_later() { // an update from 2.0 brings only the files that version knew
+        let d = installed("i5"); let r = folder("r5"); let z = b"a zip".to_vec(); fs::write(r.join("x.zip"), &z).unwrap(); let feed = |sum: String| fs::write(r.join("update.json"), serde_json::to_vec(&Feed { version: env!("CARGO_PKG_VERSION").into(), parts: vec![Part { name: "app".into(), file: "none.exe".into(), sha256: "0".into(), size: 1 }, Part { name: "xbox".into(), file: "x.zip".into(), sha256: sum, size: 5 }], games: games(&d) }).unwrap()).unwrap(); let a = format!("file:{}", r.display());
+        feed("0".into()); assert!(check(&d, &a).is_err() && !d.join("engine").join(crate::xbox::PACK).exists()); feed(hash(&z)); assert!(matches!(check(&d, &a).unwrap(), Found::Xbox)); assert_eq!(fs::read(d.join("engine").join(crate::xbox::PACK)).unwrap(), z); assert!(matches!(check(&d, &a).unwrap(), Found::Same)); assert_eq!(fs::read(d.join("Crossbar.exe")).unwrap(), b"old app"); let _ = (fs::remove_dir_all(r), fs::remove_dir_all(d));
+    }
     #[test] fn older_release() { let (r, a) = release("r4", "0.0.1", b"x", b"y", false); let d = installed("i4"); assert!(matches!(check(&d, &a).unwrap(), Found::Same)); assert!(!d.join("games.json").exists()); let _ = (fs::remove_dir_all(r), fs::remove_dir_all(d)); }
     #[test] fn only_known_settings() { let mut g = Games::new(); g.insert("00000001".into(), Fix { set: [("storage_root".to_string(), "x".to_string()), ("vsync".to_string(), "a b".to_string()), ("mount_cache".to_string(), "true".to_string())].into(), ..Default::default() }); assert_eq!(arguments(&g, 1), ["--mount_cache=true"]); }
 }

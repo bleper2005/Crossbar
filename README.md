@@ -1,6 +1,6 @@
 # Crossbar
 
-Play your own Xbox 360 games on a Windows PC. Crossbar has an engine with fixes for the games and a console style menu around it. You control everything with a controller, and games run inside the menu instead of in a window of their own.
+Play your own Xbox 360 and original Xbox games on a Windows PC. Crossbar has engines with fixes for the games and a console style menu around it. You control everything with a controller, and games run inside the menu instead of in a window of their own.
 
 > **Crossbar is not for piracy.** Only use copies of discs you own. There are no games here, and no help with finding any.
 
@@ -15,7 +15,8 @@ Play your own Xbox 360 games on a Windows PC. Crossbar has an engine with fixes 
 - A Guide on the Xbox button, in every game and in every style
 - **Your own games:** put `.iso` files into the `Games` folder, pick files and folders from any drive in the menu, or drop them onto the window
 - **USB drives:** loads games that a 360 installed on a USB drive, and copies, moves, backs up and deletes saves in both directions
-- **Runs the games better:** the built-in engine is a changed version of Xenia Canary. Graphics effects are prepared before you need them, so levels do not start black and the picture stays smooth.
+- **Original Xbox games:** plays `.iso` files of the first Xbox as well, as sharp as your screen and in widescreen if the game can do it. No files from a console needed. This part is new and was tested with Grand Theft Auto III, other games may have problems.
+- **Runs the games better:** the engine for Xbox 360 games is a changed version of Xenia Canary. Graphics effects are prepared before you need them, so levels do not start black and the picture stays smooth.
 - **A page for every game** (Y, then **Game Page**): achievements, saves, pictures, controller, cheats, patches and settings in one place
 - **Controller Setup:** choose what every button does, dead zones for the sticks, camera direction and vibration, for all games or only one
 - **Patches:** gets the patches of the Xenia community for a game and only shows the ones that fit your disc. All of them are off until you turn them on.
@@ -44,8 +45,6 @@ Your first game creates a profile called "Player". You can change its name and p
 
 You need 64-bit Windows 10 or 11, a graphics card with DirectX 12, and best an Xbox controller. The menu also works with a keyboard: arrow keys, Enter, Esc, and Tab for options. F11 switches between the full screen and a window.
 
-
-
 ## Saves and USB drives
 
 | | |
@@ -68,9 +67,11 @@ If you press **Look for Patches Online**, Crossbar gets the patches for that gam
 
 `games.json` has the settings for single games. If a game has problems, press Y on it and choose **Problem Report**. Crossbar saves a text file with your version, graphics card and the log of the engine, without names, folders or your profile. Post it on [Discord](https://discord.gg/CGwVmkdeP6) and say what you see.
 
-## The engine
+## The engines
 
-Games run in a changed version of [Xenia Canary](https://github.com/xenia-canary/xenia-canary) (BSD license). Thank you to everyone who works on it. What was changed and how to build it: [engine/README.md](engine/README.md). Please don't report problems with Crossbar to the Xenia project.
+Xbox 360 games run in a changed version of [Xenia Canary](https://github.com/xenia-canary/xenia-canary) (BSD license). Thank you to everyone who works on it. What was changed and how to build it: [engine/README.md](engine/README.md). Please don't report problems with Crossbar to these projects.
+
+Original Xbox games run in a changed version of [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded), a program of its own under the GNU General Public License, version 2. Thank you to everyone who works on this one as well. Changes and source: [engine-xbox/README.md](engine-xbox/README.md).
 
 ## Build it yourself
 
@@ -81,9 +82,10 @@ Games run in a changed version of [Xenia Canary](https://github.com/xenia-canary
 | `src` | The menu (Rust, wgpu) |
 | `loader` | Reads 360 installs from USB drives and turns them into checked `.iso` files |
 | `engine` | The changes to Xenia Canary |
+| `engine-xbox` | The changes to Cxbx-Reloaded |
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Font: M PLUS 1p (OFL). The engine and the libraries have their own licenses, which are in the download.
+MIT, see [LICENSE](LICENSE). Font: M PLUS 1p (OFL). The engines and the libraries have their own licenses, which are in the download.
 
-Crossbar is not made, supported or approved by Microsoft, Sony, the Xenia project or the makers of the other menus. Xbox, Xbox 360 and PS3 are trademarks of their owners. The menus are drawn from scratch to look like the originals and contain none of their files.
+Crossbar is not made, supported or approved by Microsoft, Sony, the Xenia project, the Cxbx-Reloaded project or the makers of the other menus. Xbox, Xbox 360 and PS3 are trademarks of their owners. The menus are drawn from scratch to look like the originals and contain none of their files.

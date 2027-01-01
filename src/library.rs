@@ -8,7 +8,7 @@ pub struct Achievement { pub name: String, pub text: String, pub score: u32, pub
 #[derive(Clone, Default)]
 pub struct Save { pub name: String, pub path: PathBuf, pub size: u64, pub when: u64 }
 #[derive(Clone, Default)]
-pub struct Game { pub name: String, /** the name without the user's own one */ pub disc_name: String, /** another disc has the same title number, like GTA IV and its episodes */ pub shared: bool, pub id: u32, pub iso: PathBuf, pub size: u64, pub achievements: Vec<Achievement>, pub saves: Vec<Save>, pub played: u64, /** the same game in the real Xbox profile */ pub online: Option<XboxGame> }
+pub struct Game { /** a game of the original Xbox, see xbox.rs */ pub old: bool, pub name: String, /** the name without the user's own one */ pub disc_name: String, /** another disc has the same title number, like GTA IV and its episodes */ pub shared: bool, pub id: u32, pub iso: PathBuf, pub size: u64, pub achievements: Vec<Achievement>, pub saves: Vec<Save>, pub played: u64, /** the same game in the real Xbox profile */ pub online: Option<XboxGame> }
 #[derive(Clone, Default)]
 pub struct Library { pub games: Vec<Game>, pub gamertag: String, pub profile: PathBuf, pub xbox: Xbox }
 /// What the real Xbox profile shows, kept in xbox.json next to the settings. The emulator's own profile is never changed by it.
@@ -29,8 +29,8 @@ fn utf16(b: &[u8]) -> String { char::decode_utf16(b.chunks_exact(2).map(|c| u16:
 pub fn unix(t: SystemTime) -> u64 { t.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs() }
 fn filetime(t: u64) -> u64 { (t / 10_000_000).saturating_sub(11_644_473_600) }
 
-/// Reads one file from the top folder of a disc image.
-fn from_disc(f: &mut File, want: &str, limit: usize) -> Option<Vec<u8>> {
+/// Where a file of the top folder is in a disc image: (place, size).
+pub fn on_disc(f: &mut File, want: &str) -> Option<(u64, u32)> {
     let mut h = [0u8; 28];
     let base = [0u64, 0xFD90000, 0x2080000, 0x18300000].into_iter().find(|b| f.seek(SeekFrom::Start(b + 0x10000)).is_ok() && f.read_exact(&mut h).is_ok() && &h[..20] == b"MICROSOFT*XBOX*MEDIA")?;
     let mut d = vec![0u8; (le32(&h, 24) as usize).min(1 << 20)];
@@ -41,14 +41,13 @@ fn from_disc(f: &mut File, want: &str, limit: usize) -> Option<Vec<u8>> {
         let (l, r, n) = (u16::from_le_bytes([d[o], d[o + 1]]), u16::from_le_bytes([d[o + 2], d[o + 3]]), d[o + 13] as usize);
         if l == 0xFFFF || o + 14 + n > d.len() { return None; }
         let name = String::from_utf8_lossy(&d[o + 14..o + 14 + n]).to_uppercase(); let w = want.to_uppercase();
-        if w == name {
-            let mut b = vec![0u8; (le32(&d, o + 8) as usize).min(limit)];
-            f.seek(SeekFrom::Start(base + le32(&d, o + 4) as u64 * 2048)).ok()?; f.read_exact(&mut b).ok()?; return Some(b);
-        }
+        if w == name { return Some((base + le32(&d, o + 4) as u64 * 2048, le32(&d, o + 8))); }
         let next = if w < name { l } else { r }; if next == 0 { return None; } o = next as usize * 4;
     }
     None
 }
+/// Reads one of these files.
+fn from_disc(f: &mut File, want: &str, limit: usize) -> Option<Vec<u8>> { let (at, size) = on_disc(f, want)?; let mut b = vec![0u8; (size as usize).min(limit)]; f.seek(SeekFrom::Start(at)).ok()?; f.read_exact(&mut b).ok()?; Some(b) }
 /// Title number from the game's program header.
 fn title_id(f: &mut File) -> Option<u32> {
     let x = from_disc(f, "default.xex", 1 << 18)?; if x.len() < 0x18 || &x[..4] != b"XEX2" { return None; } // Halo 4 has a header of 28 KB
@@ -78,6 +77,7 @@ pub fn jpeg(b: &[u8]) -> Option<Image> {
 /// (cover, background) from the disc.
 pub fn artwork(iso: &Path) -> (Option<Image>, Option<Image>) {
     let p = File::open(iso).ok().and_then(|mut f| from_disc(&mut f, "nxeart", 16 << 20)).unwrap_or_default();
+    if p.is_empty() { return (crate::xbox::picture(iso).map(|i| crate::xbox::cover(&i)), None); }
     (from_package(&p, "nxeslot.jpg").and_then(|b| jpeg(&b)), from_package(&p, "nxebg.jpg").and_then(|b| jpeg(&b)))
 }
 
@@ -133,21 +133,21 @@ pub fn size_of(p: &Path) -> (u64, u64) {
 pub fn dirs(p: &Path) -> Vec<PathBuf> { fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect() }
 
 pub fn is_iso(p: &Path) -> bool { p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso")) }
-/// True for a disc image that the emulator can start.
-pub fn is_game(p: &Path) -> bool { File::open(p).ok().and_then(|mut f| title_id(&mut f)).is_some() }
+/// True for a disc image that one of the engines can start.
+pub fn is_game(p: &Path) -> bool { File::open(p).ok().is_some_and(|mut f| title_id(&mut f).is_some() || crate::xbox::about(&mut f).is_some()) }
 pub fn iso_list(folders: &[PathBuf]) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = folders.iter().flat_map(|f| if is_iso(f) { vec![f.clone()] } else { fs::read_dir(f).into_iter().flatten().flatten().map(|e| e.path()).collect() }).filter(|p| is_iso(p) && p.is_file()).collect();
     v.sort(); v.dedup(); v
 }
 pub fn scan(folders: &[PathBuf], data: &Path, settings: &Path) -> Library {
-    let mut lib = scan_disk(folders, data); lib.xbox = fs::read_to_string(settings.with_file_name("xbox.json")).ok().and_then(|s| serde_json::from_str(&s).map_err(|e| eprintln!("xbox.json: {e}")).ok()).unwrap_or_default();
+    let mut lib = scan_disk(folders, data, settings.parent().unwrap_or(settings)); lib.xbox = fs::read_to_string(settings.with_file_name("xbox.json")).ok().and_then(|s| serde_json::from_str(&s).map_err(|e| eprintln!("xbox.json: {e}")).ok()).unwrap_or_default();
     for e in lib.xbox.games.iter_mut().flat_map(|g| &mut g.earned) { if !e.badge.is_empty() && !e.badge.contains(['/', '\\']) { e.png = fs::read(settings.with_file_name("Xbox badges").join(&e.badge)).unwrap_or_default(); } }
     for g in &mut lib.games { let id = format!("{:08X}", g.id); let Some(x) = lib.xbox.games.iter().find(|x| x.id.eq_ignore_ascii_case(&id)) else { continue };
         for e in &x.earned { if let Some(a) = g.achievements.iter_mut().find(|a| plain(&a.name) == plain(&e.name)) { if !a.done { a.done = true; a.when = e.when; a.day = true; } if a.badge.is_empty() { a.badge = e.png.clone(); } } }
         let l = std::mem::take(&mut g.achievements); g.list_from(l); g.online = Some(x.clone()); }
     lib
 }
-fn scan_disk(folders: &[PathBuf], data: &Path) -> Library {
+fn scan_disk(folders: &[PathBuf], data: &Path, home: &Path) -> Library {
     let content = data.join("content"); let mut lib = Library::default(); let mut titles = vec![]; let mut data: Option<PathBuf> = None;
     let profile = dirs(&content).into_iter().find(|p| p.join("FFFE07D1").is_dir());
     if let Some(p) = &profile {
@@ -157,7 +157,10 @@ fn scan_disk(folders: &[PathBuf], data: &Path) -> Library {
     }
     for iso in iso_list(folders) {
         let Ok(mut f) = File::open(&iso) else { continue }; let mut g = Game { name: iso.file_stem().unwrap_or_default().to_string_lossy().into(), size: f.metadata().map(|m| m.len()).unwrap_or(0), ..Default::default() };
-        let Some(id) = title_id(&mut f) else { continue }; g.id = id; g.iso = iso;
+        if let Some(n) = g.name.to_lowercase().strip_suffix(".xiso").map(str::len) { g.name.truncate(n); }
+        let Some(id) = title_id(&mut f) else { // not for the 360
+            let Some(x) = crate::xbox::about(&mut f) else { continue }; let n = clean(&x.name); if !n.is_empty() { g.name = n; } g.old = true; g.id = x.id; g.iso = iso; g.saves = crate::xbox::saves(home, x.id); g.saves.sort_by_key(|s| std::cmp::Reverse(s.when)); lib.games.push(g); continue;
+        }; g.id = id; g.iso = iso;
         if let Some(x) = data.as_ref().and_then(|d| gpd(&d.join(format!("{id:08X}.gpd")))) { if let Some(n) = x.name.map(|n| clean(&n)).filter(|n| !n.is_empty() && !g.name.starts_with(&format!("{n} - "))) { g.name = n; } g.list_from(x.list); }
         if let Some(p) = &profile {
             for s in dirs(&p.join(format!("{id:08X}/00000001"))) { let (size, when) = size_of(&s); g.saves.push(Save { name: s.file_name().unwrap().to_string_lossy().into(), path: s, size, when }); }

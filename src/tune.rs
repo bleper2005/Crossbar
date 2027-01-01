@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 pub struct Opt { pub id: &'static str, pub name: &'static str, /** what it does, in one line */ pub says: &'static str, /** saved as, shown as, sent to the emulator */ pub values: &'static [(&'static str, &'static str, &'static [&'static str])] }
 pub type Set = BTreeMap<String, String>;
 
-pub const OPTS: [Opt; 7] = [
+pub const OPTS: [Opt; 9] = [
     Opt { id: "resolution", name: "Resolution", says: "A sharper picture. Needs a fast graphics card.", values: &[("", "Original", &[]), ("2", "2x", &["--draw_resolution_scale_x=2", "--draw_resolution_scale_y=2"]), ("3", "3x", &["--draw_resolution_scale_x=3", "--draw_resolution_scale_y=3"])] },
     Opt { id: "edges", name: "Smooth Edges", says: "Makes jagged lines softer.", values: &[("", "Off", &[]), ("fxaa", "On", &["--postprocess_antialiasing=fxaa"]), ("extreme", "Strong", &["--postprocess_antialiasing=fxaa_extreme"])] },
     Opt { id: "sharp", name: "Sharpening", says: "How the picture is made bigger for your screen.", values: &[("", "Off", &[]), ("cas", "On", &["--postprocess_scaling_and_sharpening=cas"]), ("fsr", "Strong (FSR)", &["--postprocess_scaling_and_sharpening=fsr"])] },
@@ -13,7 +13,12 @@ pub const OPTS: [Opt; 7] = [
     Opt { id: "shape", name: "Picture", says: "What happens if your screen has another shape than the game.", values: &[("", "Keep Its Shape", &[]), ("fill", "Fill the Screen", &["--present_letterbox=false"])] },
     Opt { id: "light", name: "Light Fix", says: "Try it if places are far too bright or too dark.", values: &[("", "Off", &[]), ("fast", "On", &["--readback_resolve=fast"]), ("full", "Exact (Slower)", &["--readback_resolve=full"])] },
     Opt { id: "exact", name: "Graphics", says: "Exact can fix missing or dark things, but is much slower.", values: &[("", "Fast", &[]), ("rov", "Exact", &["--render_target_path_d3d12=rov"])] },
+    // the next ones are only for original Xbox games, see xbox.rs
+    Opt { id: "old_resolution", name: "Resolution", says: "How sharp the picture is. It normally fits your screen.", values: &[("", "Fits Your Screen", &[]), ("1", "Original", &[]), ("2", "2x", &[]), ("3", "3x", &[]), ("4", "4x", &[])] },
+    Opt { id: "old_wide", name: "Widescreen", says: "Games that can do it fill a wide screen. Others stay as they are.", values: &[("", "On", &[]), ("off", "Off", &[])] },
 ];
+/// True if a game of this kind has this setting.
+pub fn fits(o: &Opt, old: bool) -> bool { o.id == "shape" || o.id.starts_with("old_") == old }
 
 /// Which choice is set. Something unknown, for example from a newer version, counts as the first one.
 pub fn at(set: Option<&Set>, o: &Opt) -> usize { set.and_then(|s| s.get(o.id)).and_then(|v| o.values.iter().position(|x| x.0 == v)).unwrap_or(0) }
@@ -69,7 +74,7 @@ mod tests {
         let mut s = Set::new(); assert!(arguments(None).is_empty() && arguments(Some(&s)).is_empty() && words(None).is_empty());
         put(&mut s, &OPTS[0], 1); put(&mut s, &OPTS[4], 1); assert_eq!(arguments(Some(&s)), ["--draw_resolution_scale_x=2", "--draw_resolution_scale_y=2", "--present_letterbox=false"]); assert_eq!(words(Some(&s)), "Resolution 2x, Picture Fill the Screen");
         put(&mut s, &OPTS[0], 0); put(&mut s, &OPTS[4], 0); assert!(s.is_empty()); s.insert("resolution".into(), "9; rm".into()); assert!(arguments(Some(&s)).is_empty());
-        for o in &OPTS { assert!(o.values[0].0.is_empty() && o.values[0].2.is_empty() && o.values.len() > 1); }
+        for o in &OPTS { assert!(o.values[0].0.is_empty() && o.values[0].2.is_empty() && o.values.len() > 1); } let n = |old| OPTS.iter().filter(|o| fits(o, old)).map(|o| o.name).collect::<Vec<_>>(); assert_eq!(n(true), ["Picture", "Resolution", "Widescreen"]); assert_eq!(n(false).len(), 7);
     }
     #[test] fn controller() {
         let (mut all, mut own) = (Set::new(), Set::new()); assert_eq!(pad_argument(None, &all), None); assert_eq!(pad_argument(Some(&own), &all), None);

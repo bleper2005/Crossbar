@@ -1,0 +1,2023 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9f5a9a1..db8cebb 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -135,6 +135,7 @@ file (GLOB CXBXR_HEADER_EMU_IMPORT
+ file (GLOB CXBXR_HEADER_EMU
+  "${CXBXR_ROOT_DIR}/src/common/audio/converter.hpp"
+  "${CXBXR_ROOT_DIR}/src/common/audio/XADPCM.h"
++ "${CXBXR_ROOT_DIR}/src/common/Crossbar.hpp"
+  "${CXBXR_ROOT_DIR}/src/common/Timer.h"
+  "${CXBXR_ROOT_DIR}/src/common/util/gloffscreen/glextensions.h"
+  "${CXBXR_ROOT_DIR}/src/common/util/gloffscreen/gloffscreen.h"
+@@ -334,6 +335,8 @@ file (GLOB CXBXR_SOURCE_EMU_IMPORT
+ )
+ file (GLOB CXBXR_SOURCE_EMU
+  "${CXBXR_KRNL_CPP}"
++ "${CXBXR_ROOT_DIR}/src/common/Crossbar.cpp"
++ "${CXBXR_ROOT_DIR}/src/common/CrossbarDisc.cpp"
+  "${CXBXR_ROOT_DIR}/src/common/Timer.cpp"
+  "${CXBXR_ROOT_DIR}/src/common/util/gloffscreen/glextensions.cpp"
+  "${CXBXR_ROOT_DIR}/src/common/util/gloffscreen/gloffscreen_common.cpp"
+diff --git a/projects/cxbxr-ldr/CMakeLists.txt b/projects/cxbxr-ldr/CMakeLists.txt
+index 4823deb..ab349d9 100644
+--- a/projects/cxbxr-ldr/CMakeLists.txt
++++ b/projects/cxbxr-ldr/CMakeLists.txt
+@@ -34,6 +34,7 @@ file (GLOB SOURCES
+  "${CXBXR_ROOT_DIR}/src/common/ReserveAddressRanges.cpp"
+  "${CXBXR_ROOT_DIR}/src/CxbxVersion.cpp"
+  "${CXBXR_ROOT_DIR}/src/loader/cxbxr-ldr.cpp"
++ "${CXBXR_ROOT_DIR}/src/loader/utf8.manifest"
+ )
+ 
+ source_group(TREE ${CXBXR_ROOT_DIR}/src PREFIX header FILES ${HEADERS})
+diff --git a/src/common/Crossbar.cpp b/src/common/Crossbar.cpp
+new file mode 100644
+index 0000000..40b03dd
+--- /dev/null
++++ b/src/common/Crossbar.cpp
+@@ -0,0 +1,686 @@
++// This file belongs to the Crossbar version of Cxbx-Reloaded. See Crossbar.hpp.
++//
++// This program is free software; you can redistribute it and/or modify it under
++// the terms of the GNU General Public License as published by the Free Software
++// Foundation; either version 2 of the license, or (at your option) any later
++// version.
++#include "Crossbar.hpp"
++
++#include <d3d9.h>
++#include <d3dcompiler.h>
++#include <wrl/client.h>
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "SDL.h"
++#include "common/input/InputManager.h"
++#include "common/util/cliConfig.hpp"
++
++extern HWND g_hEmuWindow;           // Direct3D9.cpp
++extern void dsound_hold(bool on);  // DirectSound.cpp
++
++namespace crossbar {
++
++HWND host = nullptr;
++
++namespace {
++
++constexpr UINT kHold = WM_APP + 0x50;  // wparam: 1 = stand still, 0 = go on
++constexpr UINT kPicture = WM_APP + 0x55;  // wparam: number of the picture
++constexpr UINT kRate = WM_APP + 0x60;  // wparam: pictures per second * 10
++
++bool mute = false;
++bool wide = false;
++std::string picture_folder;
++std::atomic_int picture = -1;
++std::string say_file;
++std::string name = "Game";
++
++// ---- standing still ----
++std::mutex clock_lock;
++std::atomic_bool held = false;
++int64_t held_since = 0;
++int64_t held_total = 0;
++
++int64_t Counter() {
++  LARGE_INTEGER now;
++  QueryPerformanceCounter(&now);
++  return now.QuadPart;
++}
++
++// ---- controllers ----
++struct Pad {
++  uint16_t buttons = 0;  // the bits of XInput
++  int lt = 0, rt = 0;    // 0 to 255
++  int lx = 0, ly = 0, rx = 0, ry = 0;
++};
++
++struct Button {
++  std::string_view name;
++  uint16_t bit;
++};
++constexpr size_t kCount = 16;
++constexpr size_t kFirstTrigger = 14;
++constexpr std::array<Button, kCount> kButtons = {{
++    {"up", 0x0001}, {"down", 0x0002}, {"left", 0x0004}, {"right", 0x0008},
++    {"start", 0x0010}, {"back", 0x0020}, {"ls", 0x0040}, {"rs", 0x0080},
++    {"lb", 0x0100}, {"rb", 0x0200}, {"a", 0x1000}, {"b", 0x2000},
++    {"x", 0x4000}, {"y", 0x8000}, {"lt", 0}, {"rt", 0},
++}};
++
++int Find(std::string_view word) {
++  for (size_t i = 0; i < kCount; ++i) {
++    if (kButtons[i].name == word) {
++      return int(i);
++    }
++  }
++  return -1;
++}
++
++std::vector<std::string> Split(const std::string& words) {
++  std::vector<std::string> all;
++  for (size_t at = 0; at < words.size();) {
++    const size_t end = std::min(words.find(',', at), words.size());
++    all.push_back(words.substr(at, end - at));
++    at = end + 1;
++  }
++  return all;
++}
++
++// The controller setup of Crossbar, in the same words as for the 360:
++//   a=b            pressing A acts as B ("none" = does nothing)
++//   dead_left=15   dead zone of the left stick in percent, same for dead_right
++//   rumble=50      strength of the vibration in percent
++//   swap_sticks, invert_look
++class PadSetup {
++ public:
++  PadSetup() {
++    for (size_t i = 0; i < kCount; ++i) {
++      acts_as_[i] = int(i);
++    }
++  }
++
++  void Read(const std::string& word) {
++    swap_sticks_ |= word == "swap_sticks";
++    invert_look_ |= word == "invert_look";
++    const size_t middle = word.find('=');
++    if (middle == std::string::npos) {
++      return;
++    }
++    const std::string key = word.substr(0, middle);
++    const std::string value = word.substr(middle + 1);
++    const int number = std::clamp(std::atoi(value.c_str()), 0, 100);
++    if (key == "dead_left") {
++      dead_left_ = std::min(number, 90) / 100.0;
++    } else if (key == "dead_right") {
++      dead_right_ = std::min(number, 90) / 100.0;
++    } else if (key == "rumble") {
++      rumble_ = number;
++    } else if (const int from = Find(key); from >= 0) {
++      const int to = Find(value);
++      if (to >= 0 || value == "none") {
++        acts_as_[from] = to;
++      }
++    }
++  }
++
++  void Apply(Pad* pad) const {
++    const Pad was = *pad;
++    pad->buttons = 0;
++    pad->lt = pad->rt = 0;
++    for (size_t i = 0; i < kCount; ++i) {
++      const int pressed = i == kFirstTrigger       ? was.lt
++                          : i == kFirstTrigger + 1 ? was.rt
++                          : was.buttons & kButtons[i].bit ? 255
++                                                          : 0;
++      const int to = acts_as_[i];
++      if (to < 0 || !pressed) {
++        continue;
++      }
++      if (size_t(to) >= kFirstTrigger) {
++        int& trigger = size_t(to) == kFirstTrigger ? pad->lt : pad->rt;
++        trigger = std::max(trigger, pressed);
++      } else if (pressed > 30) {
++        pad->buttons |= kButtons[to].bit;
++      }
++    }
++    DeadZone(dead_left_, &pad->lx, &pad->ly);
++    DeadZone(dead_right_, &pad->rx, &pad->ry);
++    if (swap_sticks_) {
++      std::swap(pad->lx, pad->rx);
++      std::swap(pad->ly, pad->ry);
++    }
++    if (invert_look_) {
++      pad->ry = -pad->ry;
++    }
++  }
++
++  uint16_t Rumble(uint16_t speed) const {
++    return uint16_t(uint32_t(speed) * rumble_ / 100);
++  }
++
++ private:
++  // Nothing happens inside the zone. Outside it starts at zero again, so slow
++  // movements stay possible, and the full way still gives the full speed.
++  static void DeadZone(double zone, int* x, int* y) {
++    if (zone <= 0.0) {
++      return;
++    }
++    const double reach = std::min(std::hypot(*x, *y) / 32767.0, 1.4143);
++    const double scale = reach <= zone ? 0.0
++                         : reach >= 1.0
++                             ? 1.0
++                             : (reach - zone) / (1.0 - zone) / reach;
++    *x = int(std::lround(*x * scale));
++    *y = int(std::lround(*y * scale));
++  }
++
++  std::array<int, kCount> acts_as_;
++  bool swap_sticks_ = false;
++  bool invert_look_ = false;
++  double dead_left_ = 0.0;
++  double dead_right_ = 0.0;
++  uint32_t rumble_ = 100;
++};
++
++PadSetup setup;
++std::mutex pad_lock;
++// A controller keeps its place until it is unplugged.
++std::array<SDL_GameController*, 4> pads = {};
++std::array<std::array<uint16_t, 2>, 4> rumble = {};
++
++// Buttons that press themselves, for tests: "12:start" or "20:ly:5" with
++// seconds since the start and how long.
++struct Press {
++  double from, to;
++  std::string what;
++};
++std::vector<Press> presses;
++std::chrono::steady_clock::time_point started;
++
++void ReadPress(const std::string& word) {
++  char what[16] = {};
++  double from = 0.0, length = 0.2;
++  if (std::sscanf(word.c_str(), "%lf:%15[^:]:%lf", &from, what, &length) >= 2) {
++    presses.push_back({from, from + length, what});
++  }
++}
++
++void AddPresses(Pad* pad) {
++  const double now =
++      std::chrono::duration<double>(std::chrono::steady_clock::now() - started)
++          .count();
++  for (const Press& p : presses) {
++    if (now < p.from || now > p.to) {
++      continue;
++    }
++    const bool minus = p.what[0] == '-';
++    const std::string what = minus ? p.what.substr(1) : p.what;
++    const int full = minus ? -32767 : 32767;
++    if (what == "lx") {
++      pad->lx = full;
++    } else if (what == "ly") {
++      pad->ly = full;
++    } else if (what == "rx") {
++      pad->rx = full;
++    } else if (what == "ry") {
++      pad->ry = full;
++    } else if (what == "lt") {
++      pad->lt = 255;
++    } else if (what == "rt") {
++      pad->rt = 255;
++    } else if (const int i = Find(what); i >= 0) {
++      pad->buttons |= kButtons[i].bit;
++    }
++  }
++}
++
++}  // namespace
++
++void Start() {
++  std::string value;
++  if (cli_config::GetValue("host", &value)) {
++    const HWND window = HWND(uintptr_t(std::strtoull(value.c_str(), nullptr, 10)));
++    host = IsWindow(window) ? window : nullptr;
++  }
++  cli_config::GetValue("say", &say_file);
++  if (cli_config::GetValue("name", &value)) {
++    name = value;
++  }
++  cli_config::GetValue("pictures", &picture_folder);
++  mute = cli_config::hasKey("mute");
++  wide = cli_config::hasKey("wide");
++  started = std::chrono::steady_clock::now();
++  cli_config::GetValue("pad", &value);
++  for (const std::string& word : Split(value)) {
++    setup.Read(word);
++  }
++  cli_config::GetValue("keys", &value);
++  for (const std::string& word : Split(value)) {
++    ReadPress(word);
++  }
++  DiscStart();
++}
++
++void Say(const char* message) {
++  if (say_file.empty()) {
++    return;
++  }
++  if (FILE* file = std::fopen(say_file.c_str(), "ab")) {
++    std::fprintf(file, "%s\n", message);
++    std::fclose(file);
++  }
++}
++
++namespace {
++// The Guide was opened, and the game goes on until its picture is saved.
++std::atomic<bool> wanted = false;
++constexpr WPARAM kNow = 2;
++constexpr UINT_PTR kHoldTimer = 0xC805;
++
++void Hold(HWND window, bool on) {
++  KillTimer(window, kHoldTimer);
++  wanted = false;
++  if (on == held) {
++    return;
++  }
++  if (on) {
++    {
++      std::lock_guard<std::mutex> guard(clock_lock);
++      held_since = Counter();
++      held = true;
++    }
++    dsound_hold(true);
++    std::lock_guard<std::mutex> guard(pad_lock);
++    for (SDL_GameController* pad : pads) {
++      if (pad) {
++        SDL_GameControllerRumble(pad, 0, 0, 0);
++      }
++    }
++  } else {
++    dsound_hold(false);
++    std::lock_guard<std::mutex> guard(clock_lock);
++    held_total += Counter() - held_since;
++    held = false;
++  }
++}
++}  // namespace
++
++bool Message(HWND window, UINT message, WPARAM wparam, LPARAM lparam, LRESULT* result) {
++  if (!host) {
++    return false;
++  }
++  *result = 0;
++  switch (message) {
++    case kHold:
++      // First the picture for the Guide, because a game whose clock stands
++      // still may never finish the next one. While a game draws nothing, for
++      // example while it loads, it is held without a picture.
++      if (wparam == kNow) {
++        if (wanted) {
++          Hold(window, true);
++        }
++      } else if (wparam && !held && !wanted) {
++        wanted = true;
++        picture = 0;
++        SetTimer(window, kHoldTimer, 200, nullptr);
++      } else if (!wparam) {
++        Hold(window, false);
++      }
++      return true;
++    case WM_TIMER:
++      if (wparam != kHoldTimer) {
++        return false;
++      }
++      if (wanted) {
++        Hold(window, true);
++      }
++      return true;
++    case kPicture:
++      picture = int(wparam);
++      return true;
++    case kRate: {
++      const std::string title = name + " " + std::to_string(wparam / 10) + "." +
++                                std::to_string(wparam % 10) + " FPS";
++      SetWindowTextA(window, title.c_str());
++      return true;
++    }
++    case WM_SETCURSOR:
++      SetCursor(nullptr);
++      *result = TRUE;
++      return true;
++    case WM_ERASEBKGND:
++      *result = 1;
++      return true;
++    // The keys of the emulator for developers stay unused.
++    case WM_KEYDOWN:
++    case WM_KEYUP:
++    case WM_SYSKEYDOWN:
++    case WM_SYSKEYUP:
++    case WM_CHAR:
++    case WM_MOUSEMOVE:
++    case WM_MOUSELEAVE:
++      *result = DefWindowProc(window, message, wparam, lparam);
++      return true;
++  }
++  return false;
++}
++
++bool Held() { return held; }
++
++void WaitWhileHeld() {
++  while (held) {
++    Sleep(4);
++  }
++}
++
++int64_t Clock() {
++  if (!host) {
++    return Counter();
++  }
++  std::lock_guard<std::mutex> guard(clock_lock);
++  return (held ? held_since : Counter()) - held_total;
++}
++
++void PictureRate(float rate) {
++  if (host) {
++    PostMessage(g_hEmuWindow, kRate, WPARAM(std::max(rate, 0.0f) * 10.0f), 0);
++  }
++}
++
++const char* PictureFile() {
++  static std::string file;
++  const int number = picture.exchange(-1);
++  if (number < 0 || picture_folder.empty()) {
++    return nullptr;
++  }
++  file = picture_folder + "\\" + std::to_string(number) + ".bmp";
++  return file.c_str();
++}
++
++void SavePicture(const char* file, const void* pixels, int pitch, int width, int height) {
++  BITMAPFILEHEADER head = {};
++  BITMAPINFOHEADER info = {sizeof(info), width, -height, 1, 32};
++  head.bfType = 0x4D42;
++  head.bfOffBits = sizeof(head) + sizeof(info);
++  head.bfSize = head.bfOffBits + width * height * 4;
++  // In one piece and under another name first, so nobody reads half a picture.
++  std::vector<char> all(head.bfSize);
++  std::memcpy(all.data(), &head, sizeof(head));
++  std::memcpy(all.data() + sizeof(head), &info, sizeof(info));
++  for (int y = 0; y < height; ++y) {
++    std::memcpy(all.data() + head.bfOffBits + size_t(y) * width * 4,
++                static_cast<const char*>(pixels) + y * pitch, size_t(width) * 4);
++  }
++  const std::string part = std::string(file) + ".new";
++  if (FILE* out = std::fopen(part.c_str(), "wb")) {
++    std::setvbuf(out, nullptr, _IONBF, 0);
++    const bool whole = std::fwrite(all.data(), 1, all.size(), out) == all.size();
++    std::fclose(out);
++    if (whole) {
++      MoveFileExA(part.c_str(), file, MOVEFILE_REPLACE_EXISTING);
++    }
++  }
++  if (wanted) {
++    PostMessage(g_hEmuWindow, kHold, kNow, 0);
++  }
++}
++
++// ---- brightness ----
++namespace {
++std::mutex table_lock;
++std::array<uint8_t, 768> table;
++bool table_used = false;
++bool table_new = false;
++
++constexpr char kShader[] = R"(
++sampler2D picture : register(s0);
++sampler2D table : register(s1);
++float4 main(float2 at : TEXCOORD0) : COLOR {
++  float3 c = (tex2D(picture, at).rgb * 255 + 0.5) / 256;
++  return float4(tex2D(table, float2(c.r, 0.5)).r, tex2D(table, float2(c.g, 0.5)).g,
++                tex2D(table, float2(c.b, 0.5)).b, 1);
++})";
++}  // namespace
++
++void SetBrightness(const void* colors) {
++  std::lock_guard<std::mutex> guard(table_lock);
++  std::memcpy(table.data(), colors, table.size());
++  table_used = false;
++  for (size_t i = 0; i < table.size(); ++i) {
++    table_used |= table[i] != uint8_t(i);
++  }
++  table_new = true;
++}
++
++void Brightness(IDirect3DDevice9* device, IDirect3DSurface9* picture) {
++  using Microsoft::WRL::ComPtr;
++  static IDirect3DDevice9* made_for = nullptr;
++  static bool broken = false;
++  static ComPtr<IDirect3DTexture9> copy, colors;
++  static ComPtr<IDirect3DPixelShader9> shader;
++  static ComPtr<IDirect3DStateBlock9> state;
++  std::lock_guard<std::mutex> guard(table_lock);
++  if (!table_used || broken) {
++    return;
++  }
++  D3DSURFACE_DESC size = {};
++  picture->GetDesc(&size);
++  if (made_for != device) {
++    ComPtr<ID3DBlob> code;
++    broken = FAILED(D3DCompile(kShader, sizeof(kShader) - 1, nullptr, nullptr, nullptr,
++                               "main", "ps_2_0", 0, 0, &code, nullptr)) ||
++             FAILED(device->CreatePixelShader(
++                 static_cast<const DWORD*>(code->GetBufferPointer()),
++                 shader.ReleaseAndGetAddressOf())) ||
++             FAILED(device->CreateTexture(size.Width, size.Height, 1,
++                                          D3DUSAGE_RENDERTARGET, size.Format,
++                                          D3DPOOL_DEFAULT,
++                                          copy.ReleaseAndGetAddressOf(), nullptr)) ||
++             FAILED(device->CreateTexture(256, 1, 1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8,
++                                          D3DPOOL_DEFAULT,
++                                          colors.ReleaseAndGetAddressOf(), nullptr)) ||
++             FAILED(device->CreateStateBlock(D3DSBT_ALL, state.ReleaseAndGetAddressOf()));
++    if (broken) {
++      return;
++    }
++    made_for = device;
++    table_new = true;
++  }
++  if (table_new) {
++    D3DLOCKED_RECT data = {};
++    if (SUCCEEDED(colors->LockRect(0, &data, nullptr, D3DLOCK_DISCARD))) {
++      for (int i = 0; i < 256; ++i) {
++        static_cast<DWORD*>(data.pBits)[i] =
++            D3DCOLOR_XRGB(table[i], table[256 + i], table[512 + i]);
++      }
++      colors->UnlockRect(0);
++      table_new = false;
++    }
++  }
++  ComPtr<IDirect3DSurface9> to, old_target, old_depth;
++  copy->GetSurfaceLevel(0, &to);
++  if (FAILED(device->StretchRect(picture, nullptr, to.Get(), nullptr, D3DTEXF_NONE))) {
++    return;
++  }
++  state->Capture();
++  device->GetRenderTarget(0, &old_target);
++  device->GetDepthStencilSurface(&old_depth);
++  device->SetRenderTarget(0, picture);
++  device->SetDepthStencilSurface(nullptr);
++  device->SetVertexShader(nullptr);
++  device->SetPixelShader(shader.Get());
++  device->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1);
++  for (const auto& [name, value] : {std::pair<D3DRENDERSTATETYPE, DWORD>
++           {D3DRS_ZENABLE, FALSE}, {D3DRS_CULLMODE, D3DCULL_NONE},
++           {D3DRS_ALPHABLENDENABLE, FALSE}, {D3DRS_ALPHATESTENABLE, FALSE},
++           {D3DRS_SCISSORTESTENABLE, FALSE}, {D3DRS_STENCILENABLE, FALSE},
++           {D3DRS_SRGBWRITEENABLE, FALSE}, {D3DRS_COLORWRITEENABLE, 15},
++           {D3DRS_FILLMODE, D3DFILL_SOLID}, {D3DRS_FOGENABLE, FALSE},
++           {D3DRS_CLIPPLANEENABLE, 0}}) {
++    device->SetRenderState(name, value);
++  }
++  IDirect3DTexture9* textures[] = {copy.Get(), colors.Get()};
++  for (DWORD i = 0; i < 2; ++i) {
++    device->SetTexture(i, textures[i]);
++    for (const auto& [name, value] : {std::pair<D3DSAMPLERSTATETYPE, DWORD>
++             {D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP}, {D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP},
++             {D3DSAMP_MINFILTER, D3DTEXF_POINT}, {D3DSAMP_MAGFILTER, D3DTEXF_POINT},
++             {D3DSAMP_MIPFILTER, D3DTEXF_NONE}, {D3DSAMP_MAXMIPLEVEL, 0},
++             {D3DSAMP_SRGBTEXTURE, FALSE}}) {
++      device->SetSamplerState(i, name, value);
++    }
++  }
++  const float w = size.Width - 0.5f, h = size.Height - 0.5f;
++  const float corners[] = {-0.5f, -0.5f, 0, 1, 0, 0, w, -0.5f, 0, 1, 1, 0,
++                           -0.5f, h,     0, 1, 0, 1, w, h,     0, 1, 1, 1};
++  device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, corners, 6 * sizeof(float));
++  device->SetRenderTarget(0, old_target.Get());
++  device->SetDepthStencilSurface(old_depth.Get());
++  state->Apply();
++}
++
++bool Wide() { return wide; }
++
++long Volume(long volume) { return mute ? -10000 : volume; }
++
++void PadsStart() {
++  if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) < 0) {
++    return;
++  }
++  for (int i = 0; i < SDL_NumJoysticks(); ++i) {
++    PadAdded(i);
++  }
++}
++
++void PadAdded(int index) {
++  if (!SDL_IsGameController(index)) {
++    return;
++  }
++  std::lock_guard<std::mutex> guard(pad_lock);
++  const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(index);
++  for (SDL_GameController* pad : pads) {
++    if (pad && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) == id) {
++      return;
++    }
++  }
++  for (size_t i = 0; i < pads.size(); ++i) {
++    if (!pads[i]) {
++      pads[i] = SDL_GameControllerOpen(index);
++      rumble[i] = {};
++      return;
++    }
++  }
++}
++
++void PadRemoved(int id) {
++  std::lock_guard<std::mutex> guard(pad_lock);
++  for (SDL_GameController*& pad : pads) {
++    if (pad && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) == id) {
++      SDL_GameControllerClose(pad);
++      pad = nullptr;
++    }
++  }
++}
++
++bool ReadPad(int port, void* input) {
++  if (port < 0 || port > 3 || held) {
++    return false;
++  }
++  Pad now;
++  {
++    std::lock_guard<std::mutex> guard(pad_lock);
++    if (SDL_GameController* pad = pads[port]) {
++      static constexpr std::pair<SDL_GameControllerButton, uint16_t> kMap[] = {
++          {SDL_CONTROLLER_BUTTON_DPAD_UP, 0x0001},
++          {SDL_CONTROLLER_BUTTON_DPAD_DOWN, 0x0002},
++          {SDL_CONTROLLER_BUTTON_DPAD_LEFT, 0x0004},
++          {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, 0x0008},
++          {SDL_CONTROLLER_BUTTON_START, 0x0010},
++          {SDL_CONTROLLER_BUTTON_BACK, 0x0020},
++          {SDL_CONTROLLER_BUTTON_LEFTSTICK, 0x0040},
++          {SDL_CONTROLLER_BUTTON_RIGHTSTICK, 0x0080},
++          {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, 0x0100},
++          {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 0x0200},
++          {SDL_CONTROLLER_BUTTON_A, 0x1000},
++          {SDL_CONTROLLER_BUTTON_B, 0x2000},
++          {SDL_CONTROLLER_BUTTON_X, 0x4000},
++          {SDL_CONTROLLER_BUTTON_Y, 0x8000},
++      };
++      for (const auto& [button, bit] : kMap) {
++        if (SDL_GameControllerGetButton(pad, button)) {
++          now.buttons |= bit;
++        }
++      }
++      const auto axis = [pad](SDL_GameControllerAxis which) {
++        return int(SDL_GameControllerGetAxis(pad, which));
++      };
++      now.lt = axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7;
++      now.rt = axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7;
++      now.lx = axis(SDL_CONTROLLER_AXIS_LEFTX);
++      now.ly = -axis(SDL_CONTROLLER_AXIS_LEFTY);
++      now.rx = axis(SDL_CONTROLLER_AXIS_RIGHTX);
++      now.ry = -axis(SDL_CONTROLLER_AXIS_RIGHTY);
++    }
++  }
++  if (port == 0 && !presses.empty()) {
++    AddPresses(&now);
++  }
++  setup.Apply(&now);
++
++  // An Xbox controller has a black and a white button. They are where the 360
++  // put them for its own Xbox games: black = RB, white = LB.
++  const auto button = [&now](uint16_t bit) {
++    return uint8_t(now.buttons & bit ? 255 : 0);
++  };
++  const auto stick = [](int value) {
++    return int16_t(std::clamp(value, -32768, 32767));
++  };
++  XpadInput data = {};
++  data.wButtons = now.buttons & 0xFF;
++  data.bAnalogButtons[0] = button(0x1000);
++  data.bAnalogButtons[1] = button(0x2000);
++  data.bAnalogButtons[2] = button(0x4000);
++  data.bAnalogButtons[3] = button(0x8000);
++  data.bAnalogButtons[4] = button(0x0200);
++  data.bAnalogButtons[5] = button(0x0100);
++  data.bAnalogButtons[6] = uint8_t(std::clamp(now.lt, 0, 255));
++  data.bAnalogButtons[7] = uint8_t(std::clamp(now.rt, 0, 255));
++  data.sThumbLX = stick(now.lx);
++  data.sThumbLY = stick(now.ly);
++  data.sThumbRX = stick(now.rx);
++  data.sThumbRY = stick(now.ry);
++  if (!std::memcmp(input, &data, sizeof(data))) {
++    return false;
++  }
++  std::memcpy(input, &data, sizeof(data));
++  return true;
++}
++
++void Rumble(int port, const void* output) {
++  if (port < 0 || port > 3 || held) {
++    return;
++  }
++  XpadOutput data;
++  std::memcpy(&data, output, sizeof(data));
++  const std::array<uint16_t, 2> speed = {setup.Rumble(data.left_actuator_strength),
++                                         setup.Rumble(data.right_actuator_strength)};
++  std::lock_guard<std::mutex> guard(pad_lock);
++  if (pads[port] && rumble[port] != speed) {
++    rumble[port] = speed;
++    SDL_GameControllerRumble(pads[port], speed[0], speed[1], 0);
++  }
++}
++
++}  // namespace crossbar
+diff --git a/src/common/Crossbar.hpp b/src/common/Crossbar.hpp
+new file mode 100644
+index 0000000..dc86f16
+--- /dev/null
++++ b/src/common/Crossbar.hpp
+@@ -0,0 +1,78 @@
++// This file belongs to the Crossbar version of Cxbx-Reloaded.
++//
++// Crossbar starts the emulator with /host <window>. The game then draws inside
++// of that window, and Crossbar takes care of everything around it: there are no
++// own windows, menus or questions.
++//
++// This program is free software; you can redistribute it and/or modify it under
++// the terms of the GNU General Public License as published by the Free Software
++// Foundation; either version 2 of the license, or (at your option) any later
++// version.
++#pragma once
++
++#include <windows.h>
++#include <cstdint>
++#include <string>
++
++struct IDirect3DDevice9;
++struct IDirect3DSurface9;
++
++namespace crossbar {
++
++// The window of Crossbar, or null when the emulator runs on its own.
++extern HWND host;
++
++// Reads the options. The very first thing that runs.
++void Start();
++
++// A message for the person who plays. Crossbar shows it when the game ends.
++void Say(const char* message);
++
++// Messages of Crossbar to the window of the game. True = handled here.
++bool Message(HWND window, UINT message, WPARAM wparam, LPARAM lparam, LRESULT* result);
++
++// The game stands still while the Guide is open.
++bool Held();
++void WaitWhileHeld();
++// The performance counter of Windows without the time the game stood still.
++int64_t Clock();
++
++// Writes the picture rate into the title of the window.
++void PictureRate(float rate);
++
++// For tests: the file the next picture goes into, or null.
++const char* PictureFile();
++void SavePicture(const char* file, const void* pixels, int pitch, int width, int height);
++
++// The brightness table of the game: 256 bytes for red, green and blue each. A
++// window has no table of its own, so it is applied to the finished picture.
++void SetBrightness(const void* table);
++void Brightness(IDirect3DDevice9* device, IDirect3DSurface9* picture);
++
++// The screen is wide: games that can use all of it do so.
++bool Wide();
++
++// The volume for DirectSound, silent with /mute.
++long Volume(long volume);
++
++// Controllers. SDL calls these from its own thread.
++void PadsStart();
++void PadAdded(int index);
++void PadRemoved(int id);
++// The buffers hold the data of an Xbox controller without the two bytes in front.
++bool ReadPad(int port, void* input);
++void Rumble(int port, const void* output);
++
++// The game on its disc picture, see CrossbarDisc.cpp. The handles are those of
++// Windows. False (or kOther) = not a file of the disc.
++enum class DiscRead { kOther, kRead, kEnd };
++void DiscStart();
++bool DiscOpen(HANDLE parent, const std::wstring& path, DWORD options, DWORD disposition,
++              HANDLE* handle, long* status);
++void DiscClose(HANDLE handle);
++DiscRead DiscReadAt(HANDLE handle, const int64_t* at, DWORD* length, int64_t* place);
++bool DiscInfo(HANDLE handle, int kind, void* data);
++bool DiscSet(HANDLE handle, int kind, const void* data, long* status);
++bool DiscList(HANDLE handle, const wchar_t* mask, bool again, void* data, long* status);
++
++}  // namespace crossbar
+diff --git a/src/common/CrossbarDisc.cpp b/src/common/CrossbarDisc.cpp
+new file mode 100644
+index 0000000..d11499b
+--- /dev/null
++++ b/src/common/CrossbarDisc.cpp
+@@ -0,0 +1,529 @@
++// This file belongs to the Crossbar version of Cxbx-Reloaded. See Crossbar.hpp.
++//
++// With /iso <file> /disc <folder> the game reads its files directly from the
++// picture of its disc. Only the programs (.xbe) are copied into the folder,
++// because the emulator loads those itself. Everything else that the game does
++// with the folder "D:" is answered here.
++//
++// This program is free software; you can redistribute it and/or modify it under
++// the terms of the GNU General Public License as published by the Free Software
++// Foundation; either version 2 of the license, or (at your option) any later
++// version.
++#include "Crossbar.hpp"
++
++#include <shellapi.h>
++
++#include <algorithm>
++#include <cstring>
++#include <filesystem>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++#include "common/util/cliConfig.hpp"
++
++namespace crossbar {
++namespace {
++
++constexpr int64_t kSector = 2048;
++constexpr DWORD kReadOnly = FILE_ATTRIBUTE_READONLY;
++
++// The status codes of Windows NT, which the Xbox has too.
++constexpr long kOk = 0;
++constexpr long kNoMoreFiles = long(0x80000006);
++constexpr long kNoSuchFile = long(0xC000000F);
++constexpr long kAccessDenied = long(0xC0000022);
++constexpr long kNameNotFound = long(0xC0000034);
++constexpr long kPathNotFound = long(0xC000003A);
++constexpr long kNameCollision = long(0xC0000035);
++constexpr long kIsDirectory = long(0xC00000BA);
++constexpr long kNotDirectory = long(0xC0000103);
++constexpr long kUnreadable = long(0xC000009C);
++
++struct Entry {
++  std::string name;
++  int64_t start = 0;  // in the picture of the disc
++  int64_t size = 0;
++  bool folder = false;
++  std::map<std::string, std::unique_ptr<Entry>> inside;  // by small letters
++};
++
++struct Open {
++  const Entry* entry;
++  int64_t position = 0;
++  std::vector<const Entry*> list;  // what a search in a folder still has to give
++  bool listed = false;
++  bool found = false;
++};
++
++std::wstring iso;
++std::wstring mount;
++Entry root;
++bool mounted = false;
++LARGE_INTEGER disc_time = {};
++std::mutex lock;
++std::unordered_map<HANDLE, Open> opened;
++HANDLE root_handle = nullptr;
++
++std::string Small(std::string text) {
++  for (char& c : text) {
++    c = c >= 'A' && c <= 'Z' ? char(c + 32) : c;
++  }
++  return text;
++}
++
++bool ReadAt(HANDLE file, int64_t at, void* to, DWORD size) {
++  LARGE_INTEGER where;
++  where.QuadPart = at;
++  DWORD got = 0;
++  return SetFilePointerEx(file, where, nullptr, FILE_BEGIN) &&
++         ReadFile(file, to, size, &got, nullptr) && got == size;
++}
++
++template <typename T>
++T Get(const std::vector<uint8_t>& data, size_t at) {
++  T value;
++  std::memcpy(&value, &data[at], sizeof(value));
++  return value;
++}
++
++// A folder on the disc is a tree of names that is sorted by letters.
++bool ReadFolder(HANDLE file, int64_t base, uint32_t sector, uint32_t size, int depth,
++                Entry* folder) {
++  if (size == 0) {
++    return true;
++  }
++  if (size > (32u << 20) || depth > 32) {
++    return false;
++  }
++  std::vector<uint8_t> data(size);
++  if (!ReadAt(file, base + sector * kSector, data.data(), size)) {
++    return false;
++  }
++  std::vector<size_t> todo = {0};
++  std::vector<bool> seen(size);
++  while (!todo.empty()) {
++    const size_t at = todo.back();
++    todo.pop_back();
++    if (at + 14 > size || seen[at]) {
++      continue;
++    }
++    seen[at] = true;
++    const auto left = Get<uint16_t>(data, at);
++    const auto right = Get<uint16_t>(data, at + 2);
++    const size_t length = data[at + 13];
++    if (left == 0xFFFF || at + 14 + length > size) {
++      continue;
++    }
++    if (left) {
++      todo.push_back(size_t(left) * 4);
++    }
++    if (right) {
++      todo.push_back(size_t(right) * 4);
++    }
++    auto entry = std::make_unique<Entry>();
++    entry->name.assign(reinterpret_cast<const char*>(&data[at + 14]), length);
++    if (entry->name.empty() || entry->name == "." || entry->name == ".." ||
++        entry->name.find_first_of("\\/:*?\"<>|") != std::string::npos) {
++      continue;
++    }
++    const auto first = Get<uint32_t>(data, at + 4);
++    const auto bytes = Get<uint32_t>(data, at + 8);
++    entry->folder = (data[at + 12] & FILE_ATTRIBUTE_DIRECTORY) != 0;
++    entry->start = base + first * kSector;
++    entry->size = entry->folder ? 0 : bytes;
++    if (entry->folder && !ReadFolder(file, base, first, bytes, depth + 1, entry.get())) {
++      return false;
++    }
++    folder->inside[Small(entry->name)] = std::move(entry);
++  }
++  return true;
++}
++
++bool ReadDisc(HANDLE file) {
++  // The picture starts with the game, or with the video part of the disc.
++  for (const int64_t base : {0ll, 0x18300000ll, 0xFD90000ll, 0x2080000ll}) {
++    std::vector<uint8_t> head(kSector);
++    if (ReadAt(file, base + 32 * kSector, head.data(), DWORD(head.size())) &&
++        !std::memcmp(head.data(), "MICROSOFT*XBOX*MEDIA", 20)) {
++      disc_time.QuadPart = Get<int64_t>(head, 28);
++      root.folder = true;
++      return ReadFolder(file, base, Get<uint32_t>(head, 20), Get<uint32_t>(head, 24), 0,
++                        &root);
++    }
++  }
++  return false;
++}
++
++// Copies the programs out. They stay there for the next time.
++bool CopyPrograms(HANDLE file, const FILETIME& time, const Entry& folder,
++                  const std::filesystem::path& to) {
++  for (const auto& [name, entry] : folder.inside) {
++    const std::filesystem::path path = to / entry->name;
++    if (entry->folder) {
++      if (!CopyPrograms(file, time, *entry, path)) {
++        return false;
++      }
++      continue;
++    }
++    if (name.size() < 4 || name.substr(name.size() - 4) != ".xbe" ||
++        entry->size > (256ll << 20)) {
++      continue;
++    }
++    WIN32_FILE_ATTRIBUTE_DATA there;
++    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &there) &&
++        there.nFileSizeHigh == 0 && there.nFileSizeLow == entry->size &&
++        // Some drives only know every second second.
++        std::abs(int64_t(there.ftLastWriteTime.dwHighDateTime) - int64_t(time.dwHighDateTime)) == 0 &&
++        std::abs(int64_t(there.ftLastWriteTime.dwLowDateTime) - int64_t(time.dwLowDateTime)) < 30000000) {
++      continue;
++    }
++    std::error_code error;
++    std::filesystem::create_directories(to, error);
++    std::vector<uint8_t> data(size_t(entry->size));
++    if (!ReadAt(file, entry->start, data.data(), DWORD(data.size()))) {
++      return false;
++    }
++    const HANDLE out = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
++                                   FILE_ATTRIBUTE_NORMAL, nullptr);
++    DWORD done = 0;
++    if (out == INVALID_HANDLE_VALUE) {
++      return false;
++    }
++    const bool good = WriteFile(out, data.data(), DWORD(data.size()), &done, nullptr) &&
++                      done == data.size() && SetFileTime(out, nullptr, nullptr, &time);
++    CloseHandle(out);
++    if (!good) {
++      return false;
++    }
++  }
++  return true;
++}
++
++std::wstring PathOf(HANDLE handle) {
++  std::wstring path(1024, L'\0');
++  path.resize(GetFinalPathNameByHandleW(handle, path.data(), DWORD(path.size()), 0));
++  return path;
++}
++
++// The entry for a path below a folder, or null and why.
++const Entry* Find(const Entry* at, const std::wstring& path, long* status) {
++  std::string name;
++  for (size_t i = 0; i <= path.size(); ++i) {
++    const wchar_t c = i < path.size() ? path[i] : L'\\';
++    if (c != L'\\' && c != L'/') {
++      name += char(c);
++      continue;
++    }
++    if (name.empty() || name == ".") {
++      name.clear();
++      continue;
++    }
++    const auto next = at->inside.find(Small(name));
++    if (next == at->inside.end()) {
++      *status = i < path.size() ? kPathNotFound : kNameNotFound;
++      return nullptr;
++    }
++    at = next->second.get();
++    name.clear();
++  }
++  return at;
++}
++
++bool Fits(const char* mask, const char* name) {
++  if (*mask == '\0') {
++    return *name == '\0';
++  }
++  if (*mask == '*') {
++    return Fits(mask + 1, name) || (*name && Fits(mask, name + 1));
++  }
++  return *name && (*mask == '?' || *mask == *name) && Fits(mask + 1, name + 1);
++}
++
++#pragma pack(push, 8)
++struct Basic {
++  LARGE_INTEGER times[4];
++  DWORD attributes;
++};
++struct Standard {
++  LARGE_INTEGER allocation, size;
++  DWORD links;
++  BYTE deleted, folder;
++};
++struct Network {
++  LARGE_INTEGER times[4];
++  LARGE_INTEGER allocation, size;
++  DWORD attributes, reserved;
++};
++struct Listed {
++  DWORD next, index;
++  LARGE_INTEGER times[4];
++  LARGE_INTEGER size, allocation;
++  DWORD attributes, name_length;
++  wchar_t name[1];
++};
++#pragma pack(pop)
++
++DWORD Attributes(const Entry& entry) {
++  return kReadOnly | (entry.folder ? FILE_ATTRIBUTE_DIRECTORY : 0);
++}
++int64_t Allocation(const Entry& entry) {
++  return (entry.size + kSector - 1) / kSector * kSector;
++}
++
++}  // namespace
++
++void DiscStart() {
++  std::string folder;
++  if (!cli_config::GetValue("disc", &folder)) {
++    return;
++  }
++  // The options of the emulator only know the letters of one language.
++  int count = 0;
++  if (wchar_t** words = CommandLineToArgvW(GetCommandLineW(), &count)) {
++    for (int i = 1; i + 1 < count; ++i) {
++      if (!_wcsicmp(words[i], L"/iso")) {
++        iso = words[i + 1];
++      }
++    }
++    LocalFree(words);
++  }
++  // A game that starts another program of its disc hands the options on, but
++  // only with the letters of one language. The environment keeps all of them.
++  std::vector<wchar_t> kept(32768);
++  if (const DWORD size = GetEnvironmentVariableW(L"CROSSBAR_ISO", kept.data(), 32768); size > 0 && size < 32768) {
++    iso = kept.data();
++  } else {
++    SetEnvironmentVariableW(L"CROSSBAR_ISO", iso.c_str());
++  }
++  const HANDLE file = CreateFileW(iso.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
++                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
++  if (file == INVALID_HANDLE_VALUE) {
++    Say("The file of the disc could not be opened.");
++    return;
++  }
++  FILETIME time = {};
++  GetFileTime(file, nullptr, nullptr, &time);
++  std::error_code error;
++  std::filesystem::create_directories(folder, error);
++  if (!ReadDisc(file)) {
++    Say("The file of the disc is damaged or is not an Xbox disc.");
++  } else if (!CopyPrograms(file, time, root, folder)) {
++    Say("The program of the game could not be copied. Is there space left on the drive?");
++  } else {
++    const HANDLE handle = CreateFileW(
++        std::filesystem::path(folder).c_str(), GENERIC_READ,
++        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
++        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
++    if (handle != INVALID_HANDLE_VALUE) {
++      mount = PathOf(handle);
++      mounted = !mount.empty();
++      CloseHandle(handle);
++    }
++  }
++  CloseHandle(file);
++}
++
++bool DiscOpen(HANDLE parent, const std::wstring& path, DWORD options, DWORD disposition,
++              HANDLE* handle, long* status) {
++  if (!mounted) {
++    return false;
++  }
++  const Entry* entry = nullptr;
++  {
++    std::lock_guard<std::mutex> guard(lock);
++    if (const auto known = opened.find(parent); known != opened.end()) {
++      entry = known->second.entry;
++    }
++  }
++  if (!entry) {
++    if (parent != root_handle) {
++      if (_wcsicmp(PathOf(parent).c_str(), mount.c_str())) {
++        return false;
++      }
++      root_handle = parent;
++    }
++    entry = &root;
++  }
++  *handle = nullptr;
++  *status = kOk;
++  entry = Find(entry, path, status);
++  if (!entry) {
++    // FILE_OPEN and FILE_OVERWRITE need the file, the others would make it.
++    if (disposition != 1 && disposition != 4 && *status == kNameNotFound) {
++      *status = kAccessDenied;
++    }
++    return true;
++  }
++  if (disposition == 2) {
++    *status = kNameCollision;
++  } else if (disposition != 1 && disposition != 3) {
++    *status = kAccessDenied;
++  } else if (entry->folder && (options & 0x40)) {
++    *status = kIsDirectory;
++  } else if (!entry->folder && (options & 0x01)) {
++    *status = kNotDirectory;
++  }
++  if (*status != kOk) {
++    return true;
++  }
++  // FILE_SYNCHRONOUS_IO_ALERT and _NONALERT
++  const bool waits = (options & 0x30) != 0;
++  const HANDLE file = CreateFileW(
++      entry->folder ? mount.c_str() : iso.c_str(), GENERIC_READ,
++      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
++      (entry->folder ? FILE_FLAG_BACKUP_SEMANTICS : 0) | (waits ? 0 : FILE_FLAG_OVERLAPPED),
++      nullptr);
++  if (file == INVALID_HANDLE_VALUE) {
++    *status = kUnreadable;
++    return true;
++  }
++  std::lock_guard<std::mutex> guard(lock);
++  opened[file] = {entry};
++  *handle = file;
++  return true;
++}
++
++void DiscClose(HANDLE handle) {
++  if (mounted) {
++    std::lock_guard<std::mutex> guard(lock);
++    opened.erase(handle);
++  }
++}
++
++DiscRead DiscReadAt(HANDLE handle, const int64_t* at, DWORD* length, int64_t* place) {
++  if (!mounted) {
++    return DiscRead::kOther;
++  }
++  std::lock_guard<std::mutex> guard(lock);
++  const auto it = opened.find(handle);
++  if (it == opened.end() || it->second.entry->folder) {
++    return DiscRead::kOther;
++  }
++  Open& open = it->second;
++  // FILE_USE_FILE_POINTER_POSITION
++  const bool own = !at || (DWORD(*at) == 0xFFFFFFFE && DWORD(*at >> 32) == 0xFFFFFFFF);
++  const int64_t from = own ? open.position : *at;
++  if (from < 0 || from >= open.entry->size) {
++    return *length ? DiscRead::kEnd : DiscRead::kOther;
++  }
++  *length = DWORD(std::min<int64_t>(*length, open.entry->size - from));
++  *place = open.entry->start + from;
++  open.position = from + *length;
++  return DiscRead::kRead;
++}
++
++bool DiscInfo(HANDLE handle, int kind, void* data) {
++  if (!mounted) {
++    return false;
++  }
++  std::lock_guard<std::mutex> guard(lock);
++  const auto it = opened.find(handle);
++  if (it == opened.end()) {
++    return false;
++  }
++  const Entry& entry = *it->second.entry;
++  const auto times = [](LARGE_INTEGER* to) { std::fill(to, to + 4, disc_time); };
++  switch (kind) {
++    case 4: {  // FileBasicInformation
++      auto* info = static_cast<Basic*>(data);
++      times(info->times);
++      info->attributes = Attributes(entry);
++      return true;
++    }
++    case 5: {  // FileStandardInformation
++      auto* info = static_cast<Standard*>(data);
++      info->allocation.QuadPart = Allocation(entry);
++      info->size.QuadPart = entry.size;
++      info->links = 1;
++      info->deleted = FALSE;
++      info->folder = entry.folder;
++      return true;
++    }
++    case 14:  // FilePositionInformation
++      static_cast<LARGE_INTEGER*>(data)->QuadPart = it->second.position;
++      return true;
++    case 34: {  // FileNetworkOpenInformation
++      auto* info = static_cast<Network*>(data);
++      times(info->times);
++      info->allocation.QuadPart = Allocation(entry);
++      info->size.QuadPart = entry.size;
++      info->attributes = Attributes(entry);
++      return true;
++    }
++  }
++  return false;
++}
++
++bool DiscSet(HANDLE handle, int kind, const void* data, long* status) {
++  if (!mounted) {
++    return false;
++  }
++  std::lock_guard<std::mutex> guard(lock);
++  const auto it = opened.find(handle);
++  if (it == opened.end()) {
++    return false;
++  }
++  *status = kAccessDenied;
++  if (kind == 14) {
++    it->second.position = static_cast<const LARGE_INTEGER*>(data)->QuadPart;
++    *status = kOk;
++  }
++  return true;
++}
++
++bool DiscList(HANDLE handle, const wchar_t* mask, bool again, void* data, long* status) {
++  if (!mounted) {
++    return false;
++  }
++  std::lock_guard<std::mutex> guard(lock);
++  const auto it = opened.find(handle);
++  const Entry* folder = it != opened.end() ? it->second.entry
++                        : handle == root_handle && root_handle ? &root
++                                                               : nullptr;
++  if (!folder) {
++    return false;
++  }
++  Open& open = it != opened.end() ? it->second : opened[handle];
++  open.entry = folder;
++  if (again || !open.listed) {
++    std::string wanted;
++    for (; *mask; ++mask) {
++      wanted += char(*mask);
++    }
++    wanted = Small(wanted.empty() || wanted == "*.*" ? "*" : wanted);
++    open.list.clear();
++    for (const auto& [name, entry] : folder->inside) {
++      if (Fits(wanted.c_str(), name.c_str())) {
++        open.list.push_back(entry.get());
++      }
++    }
++    std::reverse(open.list.begin(), open.list.end());
++    open.listed = true;
++    open.found = !open.list.empty();
++  }
++  auto* info = static_cast<Listed*>(data);
++  std::memset(info, 0, offsetof(Listed, name) + sizeof(wchar_t));
++  if (open.list.empty()) {
++    *status = open.found ? kNoMoreFiles : kNoSuchFile;
++    return true;
++  }
++  const Entry& entry = *open.list.back();
++  open.list.pop_back();
++  std::fill(info->times, info->times + 4, disc_time);
++  info->size.QuadPart = entry.size;
++  info->allocation.QuadPart = Allocation(entry);
++  info->attributes = Attributes(entry);
++  info->name_length = DWORD(entry.name.size() * sizeof(wchar_t));
++  for (size_t i = 0; i < entry.name.size(); ++i) {
++    info->name[i] = static_cast<unsigned char>(entry.name[i]);
++  }
++  info->name[entry.name.size()] = L'\0';
++  *status = kOk;
++  return true;
++}
++
++}  // namespace crossbar
+diff --git a/src/common/Logging.cpp b/src/common/Logging.cpp
+index f16217d..4c15775 100644
+--- a/src/common/Logging.cpp
++++ b/src/common/Logging.cpp
+@@ -30,6 +30,9 @@
+ #include "Logging.h"
+ #include "common\Settings.hpp"
+ #include "EmuShared.h"
++#ifdef CXBXR_EMU
++#include "common/Crossbar.hpp"
++#endif
+ 
+ // For thread_local, see : https://en.cppreference.com/w/cpp/language/storage_duration
+ // TODO : Use Boost.Format https://www.boost.org/doc/libs/1_53_0/libs/format/index.html
+@@ -336,6 +339,15 @@ PopupReturn PopupCustomEx(const void* hwnd, const CXBXR_MODULE cxbxr_module, con
+ 
+ 	EmuLogOutputEx(cxbxr_module, level, "Popup : %s", Buffer.c_str());
+ 
++#ifdef CXBXR_EMU
++	if (crossbar::host != nullptr) {
++		if (level >= LOG_LEVEL::WARNING) {
++			crossbar::Say(Buffer.c_str());
++		}
++		return ret_default;
++	}
++#endif
++
+ 	// If user is using exclusive fullscreen, we need to refrain all popups.
+ 	if (g_disablePopupMessages) {
+ 		return ret_default;
+diff --git a/src/common/Timer.cpp b/src/common/Timer.cpp
+index 5ffc121..dc4ef54 100644
+--- a/src/common/Timer.cpp
++++ b/src/common/Timer.cpp
+@@ -34,6 +34,7 @@
+ #include <mutex>
+ #include <array>
+ #include "Timer.h"
++#include "Crossbar.hpp"
+ #include "common\util\CxbxUtil.h"
+ #include "core\kernel\support\EmuFS.h"
+ #include "core\kernel\exports\EmuKrnlPs.hpp"
+@@ -54,7 +55,7 @@ int64_t HostQPCFrequency, HostQPCStartTime;
+ void timer_init()
+ {
+ 	QueryPerformanceFrequency(reinterpret_cast<LARGE_INTEGER *>(&HostQPCFrequency));
+-	QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER *>(&HostQPCStartTime));
++	HostQPCStartTime = crossbar::Clock();
+ 	pit_last_qpc = last_qpc = HostQPCStartTime;
+ 	pit_last = get_now();
+ 
+@@ -104,7 +105,8 @@ static uint64_t pit_next(uint64_t now)
+ 
+ 	if (now >= next) {
+ 		xbox::KiClockIsr(now - pit_last);
+-		pit_last = get_now();
++		// Not get_now(): the time that the tick itself took would be lost, and the clock of the game would be too slow.
++		pit_last = now;
+ 		return pit_period;
+ 	}
+ 
+@@ -128,8 +130,12 @@ static void update_non_periodic_events()
+ uint64_t get_now()
+ {
+ 	LARGE_INTEGER now;
+-	QueryPerformanceCounter(&now);
+-	uint64_t elapsed_us = now.QuadPart - last_qpc;
++	now.QuadPart = crossbar::Clock();
++	const uint64_t last = last_qpc;
++	if (static_cast<uint64_t>(now.QuadPart) <= last) {
++		return exec_time;
++	}
++	uint64_t elapsed_us = now.QuadPart - last;
+ 	last_qpc = now.QuadPart;
+ 	elapsed_us *= 1000000;
+ 	elapsed_us /= HostQPCFrequency;
+@@ -159,10 +165,14 @@ xbox::void_xt NTAPI system_events(xbox::PVOID arg)
+ 	xbox::KeRaiseIrqlToDpcLevel();
+ 
+ 	while (true) {
++		if (crossbar::Held()) {
++			Sleep(4);
++			continue;
++		}
+ 		const uint64_t last_time = get_now();
+ 		const uint64_t nearest_next = get_next(last_time);
+ 
+-		while (true) {
++		while (!crossbar::Held()) {
+ 			update_non_periodic_events();
+ 			uint64_t elapsed_us = get_now() - last_time;
+ 			if (elapsed_us >= nearest_next) {
+@@ -176,7 +186,7 @@ xbox::void_xt NTAPI system_events(xbox::PVOID arg)
+ int64_t Timer_GetScaledPerformanceCounter(int64_t Period)
+ {
+ 	LARGE_INTEGER currentQPC;
+-	QueryPerformanceCounter(&currentQPC);
++	currentQPC.QuadPart = crossbar::Clock();
+ 
+ 	// Scale frequency with overflow avoidance, like in std::chrono
+ 	// https://github.com/microsoft/STL/blob/6d2f8b0ed88ea6cba26cc2151f47f678442c1663/stl/inc/chrono#L703
+diff --git a/src/common/cxbxr.cpp b/src/common/cxbxr.cpp
+index 506cbcd..38bb81a 100644
+--- a/src/common/cxbxr.cpp
++++ b/src/common/cxbxr.cpp
+@@ -41,6 +41,9 @@ extern void CxbxrKrnlSuspendThreads();
+ #include "win32/WineEnv.h"
+ 
+ #include "Settings.hpp"
++#ifdef CXBXR_EMU
++#include "common/Crossbar.hpp"
++#endif
+ 
+ volatile bool    g_bPrintfOn = true;
+ 
+@@ -173,5 +176,11 @@ void ShaderCacheShutdown();
+ 			freopen("nul", "w", stdout);
+ 	}
+ 
++#ifdef CXBXR_EMU
++	// Crossbar sees that something went wrong.
++	if (crossbar::host) {
++		TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
++	}
++#endif
+ 	CxbxrShutDown();
+ }
+diff --git a/src/common/input/InputManager.cpp b/src/common/input/InputManager.cpp
+index f28ed22..7b42d9b 100644
+--- a/src/common/input/InputManager.cpp
++++ b/src/common/input/InputManager.cpp
+@@ -47,6 +47,9 @@
+ #include "..\devices\usb\XidGamepad.h"
+ #include "core\kernel\exports\EmuKrnl.h" // For EmuLog
+ #include "EmuShared.h"
++#ifdef CXBXR_EMU
++#include "common/Crossbar.hpp"
++#endif
+ #include "devices\usb\OHCI.h"
+ #ifdef CXBXR_EMU
+ #include "core/common/video/RenderBase.hpp"
+@@ -373,6 +376,17 @@ bool InputDeviceManager::UpdateXboxPortInput(int port, void* buffer, int directi
+ 	assert(direction == DIRECTION_IN || direction == DIRECTION_OUT);
+ 	bool has_changed = false;
+ 
++#ifdef CXBXR_EMU
++	if (crossbar::host && (type == to_underlying(XBOX_INPUT_DEVICE::MS_CONTROLLER_DUKE) || type == to_underlying(XBOX_INPUT_DEVICE::MS_CONTROLLER_S))) {
++		uint8_t* data = static_cast<uint8_t*>(buffer) + XID_PACKET_HEADER;
++		if (direction == DIRECTION_IN) {
++			return crossbar::ReadPad(port, data);
++		}
++		crossbar::Rumble(port, data);
++		return true;
++	}
++#endif
++
+ 	// First check if ImGui is focus, then ignore any input update occur.
+ 	// If somebody else is currently holding the lock, we won't wait and instead report no input changes
+ 	if (
+diff --git a/src/common/input/SdlJoystick.cpp b/src/common/input/SdlJoystick.cpp
+index 6692412..18c2d48 100644
+--- a/src/common/input/SdlJoystick.cpp
++++ b/src/common/input/SdlJoystick.cpp
+@@ -40,6 +40,9 @@
+ #include "core\kernel\support\Emu.h"
+ #include "SdlJoystick.h"
+ #include "XInputPad.h"
++#ifdef CXBXR_EMU
++#include "common/Crossbar.hpp"
++#endif
+ #include "DInputKeyboardMouse.h"
+ #include "LibusbDevice.h"
+ #include "InputManager.h"
+@@ -64,6 +67,12 @@ namespace Sdl
+ 		uint32_t CustomEvent_t;
+ 		std::unique_lock<std::mutex> lck(Mtx);
+ 
++#ifdef CXBXR_EMU
++		if (crossbar::host) {
++			// The focus belongs to a window that SDL does not know.
++			SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
++		}
++#endif
+ 		if (SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC) < 0) {
+ 			EmuLog(LOG_LEVEL::ERROR2, "Failed to initialize SDL subsystem! The error was: %s", SDL_GetError());
+ 			InitStatus = INIT_ERROR;
+@@ -97,6 +106,11 @@ namespace Sdl
+ 				break;
+ 			}
+ 		}
++#ifdef CXBXR_EMU
++		if (crossbar::host) {
++			crossbar::PadsStart();
++		}
++#endif
+ 		InitStatus = INIT_SUCCESS;
+ 		lck.unlock();
+ 		Cv.notify_one();
+@@ -198,6 +212,12 @@ namespace Sdl
+ 
+ 	void OpenSdlDevice(const int Index)
+ 	{
++#ifdef CXBXR_EMU
++		if (crossbar::host) {
++			crossbar::PadAdded(Index);
++			return;
++		}
++#endif
+ 		SDL_Joystick* pJoystick = SDL_JoystickOpen(Index);
+ 		if (pJoystick) {
+ 			auto Device = std::make_shared<Sdl::SdlJoystick>(pJoystick, Index);
+@@ -220,6 +240,12 @@ namespace Sdl
+ 
+ 	void CloseSdlDevice(const int Index)
+ 	{
++#ifdef CXBXR_EMU
++		if (crossbar::host) {
++			crossbar::PadRemoved(Index);
++			return;
++		}
++#endif
+ 		g_InputDeviceManager.RemoveDevice([&Index](const auto& Device) {
+ 			const SdlJoystick* joystick = dynamic_cast<const SdlJoystick*>(Device);
+ 			return joystick && SDL_JoystickInstanceID(joystick->GetSDLJoystick()) == Index;
+diff --git a/src/core/common/imgui/ui.cpp b/src/core/common/imgui/ui.cpp
+index 5bb2e30..4b1b8e5 100644
+--- a/src/core/common/imgui/ui.cpp
++++ b/src/core/common/imgui/ui.cpp
+@@ -12,6 +12,7 @@
+ 
+ #include "ui.hpp"
+ #include "EmuShared.h"
++#include "common/Crossbar.hpp"
+ 
+ #include "core/kernel/init/CxbxKrnl.h"
+ 
+@@ -92,6 +93,7 @@ void ImGuiUI::UpdateCurrentMSpFAndFPS() {
+ 
+ 		fps_counter = (float)(g_Frames * 0.5 + fps_counter * 0.5);
+ 		g_EmuShared->SetCurrentFPS(&fps_counter);
++		crossbar::PictureRate(static_cast<float>(g_Frames));
+ 	}
+ }
+ 
+diff --git a/src/core/hle/D3D8/Direct3D9/Direct3D9.cpp b/src/core/hle/D3D8/Direct3D9/Direct3D9.cpp
+index 9e76e1d..68bd109 100644
+--- a/src/core/hle/D3D8/Direct3D9/Direct3D9.cpp
++++ b/src/core/hle/D3D8/Direct3D9/Direct3D9.cpp
+@@ -87,6 +87,7 @@
+ #include <vector>
+ 
+ #include <wrl/client.h>
++#include "common/Crossbar.hpp"
+ 
+ using namespace Microsoft::WRL;
+ 
+@@ -679,7 +680,9 @@ void CxbxInitWindow()
+ 		CloseHandle(hRenderWindowThread);
+     }
+ 
+-	SetFocus(g_hEmuWindow);
++	if (!crossbar::host) {
++		SetFocus(g_hEmuWindow);
++	}
+ 	g_renderbase = std::unique_ptr<RenderBase>(new RenderBase());
+ 	g_renderbase->Initialize();
+ 
+@@ -1526,7 +1529,7 @@ static DWORD WINAPI EmuRenderWindow(LPVOID lpParam)
+     // create the window
+     {
+ 		// Peform selection if running in GUI or kernel mode first.
+-		HWND hwndParent = (!CxbxKrnl_hEmuParent ? GetDesktopWindow() : CxbxKrnl_hEmuParent);
++		HWND hwndParent = crossbar::host ? crossbar::host : (!CxbxKrnl_hEmuParent ? GetDesktopWindow() : CxbxKrnl_hEmuParent);
+ 		DWORD dwStyle = WS_POPUP;
+ 		RECT windowRect = { 0 };
+ 
+@@ -1551,6 +1554,11 @@ static DWORD WINAPI EmuRenderWindow(LPVOID lpParam)
+ 			}
+ 		}
+ 
++		if (crossbar::host) {
++			GetClientRect(crossbar::host, &windowRect);
++			dwStyle = WS_CHILD | WS_CLIPSIBLINGS;
++		}
++
+         g_hEmuWindow = CreateWindow
+         (
+             "CxbxRender", "Cxbx-Reloaded",
+@@ -1564,6 +1572,8 @@ static DWORD WINAPI EmuRenderWindow(LPVOID lpParam)
+         );
+     }
+ 
++	// Crossbar shows the window once the game draws.
++	if (!crossbar::host) {
+     ShowWindow(g_hEmuWindow, ((CxbxKrnl_hEmuParent == 0) || g_XBVideo.bFullScreen) ? SW_SHOWDEFAULT : SW_SHOWMAXIMIZED);
+     UpdateWindow(g_hEmuWindow);
+ 
+@@ -1572,9 +1582,10 @@ static DWORD WINAPI EmuRenderWindow(LPVOID lpParam)
+         SetFocus(CxbxKrnl_hEmuParent);
+     }
+ 
+-    EmuLog(LOG_LEVEL::DEBUG, "Message-Pump thread is running.");
+-
+     SetFocus(g_hEmuWindow);
++	}
++
++    EmuLog(LOG_LEVEL::DEBUG, "Message-Pump thread is running.");
+ 
+     SetEvent(*reinterpret_cast<PHANDLE>(lpParam));
+ 
+@@ -1650,6 +1661,9 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
+ // rendering window message procedure
+ static LRESULT WINAPI EmuMsgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+ {
++	LRESULT crossbarResult;
++	if (crossbar::Message(hWnd, msg, wParam, lParam, &crossbarResult)) return crossbarResult;
++
+ 	const LRESULT imguiResult = ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
+ 	if (imguiResult != 0) return imguiResult;
+ 
+@@ -3928,6 +3942,8 @@ xbox::void_xt WINAPI xbox::EMUPATCH(D3DDevice_SetGammaRamp)
+ 		LOG_FUNC_ARG(pRamp)
+ 		LOG_FUNC_END;
+ 
++    crossbar::SetBrightness(pRamp);
++
+     // remove D3DSGR_IMMEDIATE
+     DWORD dwPCFlags = dwFlags & (~0x00000002);
+     D3DGAMMARAMP PCRamp;
+@@ -5639,10 +5655,22 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
+             }
+ 		}
+ 
++		crossbar::Brightness(g_pD3DDevice, pCurrentHostBackBuffer);
++
+ 		// Render ImGui
+ 		static std::function<void(ImGuiUI*, IDirect3DSurface*)> internal_render = &CxbxImGui_RenderD3D9;
+ 		g_renderbase->Render(internal_render, pCurrentHostBackBuffer);
+ 
++		if (const char* file = crossbar::PictureFile()) {
++			Microsoft::WRL::ComPtr<IDirect3DSurface9> copy;
++			D3DLOCKED_RECT data = {};
++			if (SUCCEEDED(g_pD3DDevice->CreateOffscreenPlainSurface(g_HostBackBufferDesc.Width, g_HostBackBufferDesc.Height, g_HostBackBufferDesc.Format, D3DPOOL_SYSTEMMEM, &copy, nullptr)) &&
++				SUCCEEDED(g_pD3DDevice->GetRenderTargetData(pCurrentHostBackBuffer, copy.Get())) && SUCCEEDED(copy->LockRect(&data, nullptr, D3DLOCK_READONLY))) {
++				crossbar::SavePicture(file, data.pBits, data.Pitch, g_HostBackBufferDesc.Width, g_HostBackBufferDesc.Height);
++				copy->UnlockRect();
++			}
++		}
++
+ 		pCurrentHostBackBuffer->Release();
+ 	}
+ 
+@@ -5654,6 +5682,9 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
+ 	}
+ 	DEBUG_D3DRESULT(hRet, "g_pD3DDevice->Present");
+ 
++	// The Guide of Crossbar is open
++	crossbar::WaitWhileHeld();
++
+ 	hRet = g_pD3DDevice->BeginScene();
+ 
+     // RenderStates need reapplying each frame, but can be re-used between draw calls
+@@ -5693,9 +5724,14 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
+         auto targetDuration = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(frameMs));
+         auto targetTimestamp = frameStartTime + targetDuration;
+         SleepPrecise(targetTimestamp);
+-    }
+ 
+-    frameStartTime = std::chrono::steady_clock::now();
++        // A little late is made up for in the next frame, otherwise 30 pictures per second become 28.
++        const auto now = std::chrono::steady_clock::now();
++        frameStartTime = (now - targetTimestamp < targetDuration) ? targetTimestamp : now;
++    }
++    else {
++        frameStartTime = std::chrono::steady_clock::now();
++    }
+ 
+ 	g_renderbase->UpdateFPSCounter();
+ 
+diff --git a/src/core/hle/DSOUND/DirectSound/DirectSound.cpp b/src/core/hle/DSOUND/DirectSound/DirectSound.cpp
+index dd6d68b..7ee36ad 100644
+--- a/src/core/hle/DSOUND/DirectSound/DirectSound.cpp
++++ b/src/core/hle/DSOUND/DirectSound/DirectSound.cpp
+@@ -502,6 +502,37 @@ void dsound_worker()
+ 	}
+ }
+ 
++// Crossbar: all sounds stop while the Guide is open, and go on at the same place.
++void dsound_hold(bool on)
++{
++    static std::vector<std::pair<LPDIRECTSOUNDBUFFER8, DWORD>> stopped;
++
++    DSoundMutexGuardLock;
++    const auto stop = [](LPDIRECTSOUNDBUFFER8 pBuffer) {
++        DWORD dwStatus = 0;
++        if (pBuffer != nullptr && SUCCEEDED(pBuffer->GetStatus(&dwStatus)) && (dwStatus & DSBSTATUS_PLAYING) != 0) {
++            pBuffer->AddRef();
++            pBuffer->Stop();
++            stopped.emplace_back(pBuffer, (dwStatus & DSBSTATUS_LOOPING) != 0 ? DSBPLAY_LOOPING : 0);
++        }
++    };
++    if (on) {
++        for (const auto& pBuffer : g_pDSoundBufferCache) {
++            stop(pBuffer->emuDSBuffer->EmuDirectSoundBuffer8);
++        }
++        for (const auto& pStream : g_pDSoundStreamCache) {
++            stop(pStream->EmuDirectSoundBuffer8);
++        }
++    }
++    else {
++        for (const auto& [pBuffer, dwFlags] : stopped) {
++            pBuffer->Play(0, 0, dwFlags);
++            pBuffer->Release();
++        }
++        stopped.clear();
++    }
++}
++
+ uint64_t dsound_next(uint64_t now)
+ {
+     constexpr uint64_t dsound_period = 300 * 1000;
+diff --git a/src/core/hle/DSOUND/DirectSound/DirectSoundInline.hpp b/src/core/hle/DSOUND/DirectSound/DirectSoundInline.hpp
+index 1371749..e5d5570 100644
+--- a/src/core/hle/DSOUND/DirectSound/DirectSoundInline.hpp
++++ b/src/core/hle/DSOUND/DirectSound/DirectSoundInline.hpp
+@@ -29,6 +29,7 @@
+ #include <mutex>
+ #include <optional>
+ 
++#include "common/Crossbar.hpp"
+ #include "common/audio/XADPCM.h"
+ #include "core/hle/DSOUND/XbDSoundTypes.h"
+ #include "core/hle/DSOUND/common/windows/WFXformat.hpp"
+@@ -442,7 +443,7 @@ static inline void DSoundBufferTransferSettings(
+     pDSBufferNew->SetFrequency(freq);
+ 
+     pDSBufferOld->GetVolume(&lVolume);
+-    pDSBufferNew->SetVolume(lVolume);
++    pDSBufferNew->SetVolume(crossbar::Volume(lVolume));
+ 
+     if (pDS3DBufferOld != nullptr && pDS3DBufferNew != nullptr) {
+         pDS3DBufferOld->GetAllParameters(&ds3dBuffer);
+@@ -733,7 +734,7 @@ static inline HRESULT DSoundBufferUpdateHostVolume(
+         volume = DSBVOLUME_MIN;
+     }
+ 
+-    return pDSBuffer->SetVolume(volume);
++    return pDSBuffer->SetVolume(crossbar::Volume(volume));
+ }
+ 
+ //TODO: RadWolfie - Need to implement DirectSoundBuffer create support. Or not able to do so due to all three classes function differently.
+diff --git a/src/core/kernel/exports/EmuKrnlIo.cpp b/src/core/kernel/exports/EmuKrnlIo.cpp
+index d67a4d7..55bb66e 100644
+--- a/src/core/kernel/exports/EmuKrnlIo.cpp
++++ b/src/core/kernel/exports/EmuKrnlIo.cpp
+@@ -39,6 +39,7 @@
+ #include "core\kernel\support\EmuFile.h" // For CxbxCreateSymbolicLink(), etc.
+ #include "core/kernel/support/NativeHandle.h" // For Xbox objects to native handle and back
+ #include "CxbxDebugger.h"
++#include "common/Crossbar.hpp"
+ 
+ static void IopClearStackLocation(IN xbox::PIO_STACK_LOCATION IoStackLocation)
+ {
+@@ -1046,6 +1047,12 @@ xbox::ntstatus_xt NTAPI xbox::IopParseDevice(
+ 	nativeObjectAttributes.NtObjAttrPtr = &nativeObjectAttributes.NtObjAttr;
+ 
+ 	NtDll::IO_STATUS_BLOCK HostIoStatusBlock;
++	long DiscStatus;
++	if (crossbar::DiscOpen(RootDirectory, RelativeHostPath, OpenPacket->CreateOptions, OpenPacket->Disposition, &FileHandle, &DiscStatus)) {
++		result = DiscStatus;
++		HostIoStatusBlock.Information = reinterpret_cast<NtDll::ULONG_PTR>(1); // FILE_OPENED
++	}
++	else
+ 	// redirect to NtCreateFile
+ 	result = NtDll::NtCreateFile(
+ 		&FileHandle,
+@@ -1246,6 +1253,10 @@ xbox::ntstatus_xt IopQueryDeviceInformation
+ 			nativeObjectAttributes.NtObjAttrPtr,
+ 			&nativeNetOpenInfo);
+ 
++		if (crossbar::DiscInfo(*nhandle, FileNetworkOpenInformation, &nativeNetOpenInfo)) {
++			result = X_STATUS_SUCCESS;
++		}
++
+ 		// Convert Attributes to Xbox
+ 		NTToXboxFileInformation(&nativeNetOpenInfo, FileInformation, FileNetworkOpenInformation, sizeof(xbox::FILE_NETWORK_OPEN_INFORMATION));
+ 
+diff --git a/src/core/kernel/exports/EmuKrnlNt.cpp b/src/core/kernel/exports/EmuKrnlNt.cpp
+index 30ace2c..2f9a8ff 100644
+--- a/src/core/kernel/exports/EmuKrnlNt.cpp
++++ b/src/core/kernel/exports/EmuKrnlNt.cpp
+@@ -59,6 +59,7 @@ namespace NtDll
+ 
+ #include <unordered_map>
+ #include <mutex>
++#include "common/Crossbar.hpp"
+ 
+ // Prevent setting the system time from multiple threads at the same time
+ xbox::RTL_CRITICAL_SECTION xbox::NtSystemTimeCritSec;
+@@ -1273,6 +1274,15 @@ XBSYSAPI EXPORTNUM(207) xbox::ntstatus_xt NTAPI xbox::NtQueryDirectoryFile
+ 	{
+ 		ZeroMemory(wcstr, MAX_PATH * sizeof(wchar_t));
+ 
++		if (long DiscStatus; crossbar::DiscList(*nFileHandle, wszObjectName, RestartScan, NtFileDirInfo, &DiscStatus)) {
++			ret = DiscStatus;
++			IoStatusBlock->Status = ret;
++			IoStatusBlock->Information = NtFileDirectoryInformationSize + NtFileDirInfo->FileNameLength / sizeof(wchar_t);
++			if (Event) {
++				SetEvent(Event);
++			}
++		}
++		else
+ 		ret = NtDll::NtQueryDirectoryFile(
+ 			*nFileHandle,
+ 			Event, 
+@@ -1472,6 +1482,10 @@ XBSYSAPI EXPORTNUM(211) xbox::ntstatus_xt NTAPI xbox::NtQueryInformationFile
+ 			bufferSize,
+ 			(NtDll::FILE_INFORMATION_CLASS)FileInformationClass);
+ 
++		if (X_NT_SUCCESS(result)) {
++			crossbar::DiscInfo(*nHandle, FileInformationClass, ntFileInfo);
++		}
++
+ 		// Buffer is too small; make a larger one
+ 		if (result == X_STATUS_BUFFER_OVERFLOW)
+ 		{
+@@ -1989,6 +2003,15 @@ XBSYSAPI EXPORTNUM(219) xbox::ntstatus_xt NTAPI xbox::NtReadFile
+ 	// TODO: Start irp work here...
+ 
+ 	if (const auto& nFileHandle = GetObjectNativeHandle(FileObject)) {
++		LARGE_INTEGER DiscOffset;
++		DWORD DiscLength = Length;
++		const auto Disc = crossbar::DiscReadAt(*nFileHandle, ByteOffset ? reinterpret_cast<const int64_t*>(&ByteOffset->QuadPart) : nullptr, &DiscLength, reinterpret_cast<int64_t*>(&DiscOffset.QuadPart));
++		if (Disc == crossbar::DiscRead::kEnd) {
++			IoStatusBlock->Status = STATUS_END_OF_FILE;
++			IoStatusBlock->Information = 0;
++			ObfDereferenceObject(FileObject);
++			RETURN(STATUS_END_OF_FILE);
++		}
+ 		result = NtDll::NtReadFile(
+ 			*nFileHandle,
+ 			Event,
+@@ -1996,8 +2019,8 @@ XBSYSAPI EXPORTNUM(219) xbox::ntstatus_xt NTAPI xbox::NtReadFile
+ 			ApcContext,
+ 			IoStatusBlock,
+ 			Buffer,
+-			Length,
+-			(NtDll::LARGE_INTEGER*)ByteOffset,
++			DiscLength,
++			Disc == crossbar::DiscRead::kRead ? (NtDll::LARGE_INTEGER*)&DiscOffset : (NtDll::LARGE_INTEGER*)ByteOffset,
+ 			/*Key=*/nullptr);
+ 
+ 		if (FAILED(result)) {
+@@ -2389,6 +2412,12 @@ XBSYSAPI EXPORTNUM(226) xbox::ntstatus_xt NTAPI xbox::NtSetInformationFile
+ 
+ 	if (X_NT_SUCCESS(result)) {
+ 		const auto& ntHandleSource = GetObjectNativeHandle<false>(FileObjectSource);
++		if (long DiscStatus; crossbar::DiscSet(*ntHandleSource, FileInformationClass, ntFileInfo, &DiscStatus)) {
++			result = DiscStatus;
++			IoStatusBlock->Status = result;
++			IoStatusBlock->Information = 0;
++		}
++		else
+ 		result = NtDll::NtSetInformationFile(
+ 			*ntHandleSource,
+ 			IoStatusBlock,
+diff --git a/src/core/kernel/init/CxbxKrnl.cpp b/src/core/kernel/init/CxbxKrnl.cpp
+index 747b334..70426aa 100644
+--- a/src/core/kernel/init/CxbxKrnl.cpp
++++ b/src/core/kernel/init/CxbxKrnl.cpp
+@@ -70,6 +70,7 @@
+ 
+ // Intended only for CxbxrKrnl.cpp usage.
+ #include "KrnlPatches.hpp"
++#include "common/Crossbar.hpp"
+ 
+ /*! thread local storage */
+ Xbe::TLS *CxbxKrnl_TLS = NULL;
+@@ -1224,10 +1225,7 @@ static void CxbxrKrnlInitHacks()
+ 	bool isEmuDisk = CxbxrIsPathInsideEmuDisk(relative_path);
+ 	CxbxrSetupDrives(relative_path, BootFlags);
+ 
+-	std::mbstate_t ps = std::mbstate_t();
+-	const char* src = g_MuBasePath.c_str();
+-	std::wstring wMuBasePath(g_MuBasePath.size(), L'0');
+-	std::mbsrtowcs(wMuBasePath.data(), &src, wMuBasePath.size(), &ps);
++	const std::wstring wMuBasePath = std::filesystem::path(g_MuBasePath).wstring();
+ 	g_io_mu_metadata = new io_mu_metadata(wMuBasePath);
+ 
+ 	// Determine Xbox path to XBE and place it in XeImageFileName
+@@ -1289,9 +1287,20 @@ static void CxbxrKrnlInitHacks()
+ 	// See: https://multimedia.cx/eggs/xbox-sphinx-protocol/
+ 	ApplyMediaPatches();
+ 
++	// Crossbar: the console fits the game and the screen. Without the new checksum the game would ignore it.
++	if (crossbar::host != nullptr) {
++		const uint32_t region = g_pCertificate->dwGameRegion;
++		const bool europe = (region & (XC_GAME_REGION_NA | XC_GAME_REGION_JAPAN)) == 0;
++		EEPROM->EncryptedSettings.GameRegion = (region & XC_GAME_REGION_NA) != 0 || region == 0 ? XC_GAME_REGION_NA : europe ? XC_GAME_REGION_RESTOFWORLD : XC_GAME_REGION_JAPAN;
++		XboxFactoryGameRegion = EEPROM->EncryptedSettings.GameRegion;
++		EEPROM->FactorySettings.AVRegion = europe ? AV_STANDARD_PAL_I | AV_FLAGS_50Hz : AV_STANDARD_NTSC_M | AV_FLAGS_60Hz;
++		EEPROM->UserSettings.VideoFlags = (crossbar::Wide() ? AV_FLAGS_WIDESCREEN : 0) | (europe ? AV_FLAGS_60Hz : 0);
++		gen_section_CRCs(EEPROM);
++	}
++
+ 	// Verify that the emulator region matches the game region, if not, show a warning
+ 	// that it may not work.
+-	if (!(g_pCertificate->dwGameRegion & EEPROM->EncryptedSettings.GameRegion))
++	if (!crossbar::host && !(g_pCertificate->dwGameRegion & EEPROM->EncryptedSettings.GameRegion))
+ 	{
+ 		auto expected = CxbxKrnl_Xbe->GameRegionToString();
+ 		auto actual = CxbxKrnl_Xbe->GameRegionToString(EEPROM->EncryptedSettings.GameRegion);
+diff --git a/src/core/kernel/support/NativeHandle.cpp b/src/core/kernel/support/NativeHandle.cpp
+index e2446f0..6c545ef 100644
+--- a/src/core/kernel/support/NativeHandle.cpp
++++ b/src/core/kernel/support/NativeHandle.cpp
+@@ -35,6 +35,7 @@
+ #include "core\kernel\init\CxbxKrnl.h"
+ #include "core/kernel/support/EmuFS.h"
+ #include "EmuFile.h"
++#include "common/Crossbar.hpp"
+ 
+ // prevent name collisions
+ namespace NtDll
+@@ -235,6 +236,7 @@ void RemoveXboxObject(xbox::PVOID xobject)
+ 	std::unique_lock<std::shared_mutex> lck(g_MapMtx);
+ 	const auto& it1 = g_RegisteredObjects.find(xobject);
+ 	if (it1 != g_RegisteredObjects.end()) {
++		crossbar::DiscClose(it1->second.handle);
+ 		NtDll::NtClose(it1->second.handle);
+ 		StrHashDereference(it1->second.StrHash);
+ 		[[maybe_unused]] auto ret = g_RegisteredObjects.erase(xobject);
+diff --git a/src/emulator/cxbxr-emu.cpp b/src/emulator/cxbxr-emu.cpp
+index 3285b63..2ce4f72 100644
+--- a/src/emulator/cxbxr-emu.cpp
++++ b/src/emulator/cxbxr-emu.cpp
+@@ -34,6 +34,7 @@
+ //#include "CxbxKrnl/Emu.h"
+ #include "EmuShared.h"
+ #include "common/PerfTrace.h"
++#include "common\Crossbar.hpp"
+ #include "core\kernel\init\CxbxKrnl.h" // For HandleFirstLaunch() and LaunchEmulation()
+ //#include <commctrl.h>
+ #include "common/util/cliConverter.hpp"
+@@ -165,6 +166,8 @@ DWORD WINAPI Emulate(unsigned int reserved_systems, blocks_reserved_t blocks_res
+ 	}
+ 	LocalFree(argv);
+ 
++	crossbar::Start();
++
+ 	/*! verify load argument is included */
+ 	if (!cli_config::hasKey("load")) {
+ 		PopupError(nullptr, "No /load argument in command line!");
+diff --git a/src/loader/cxbxr-ldr.cpp b/src/loader/cxbxr-ldr.cpp
+index 51e2cdd..324c57b 100644
+--- a/src/loader/cxbxr-ldr.cpp
++++ b/src/loader/cxbxr-ldr.cpp
+@@ -224,5 +224,7 @@ DWORD CALLBACK rawMain()
+ 	// overwritten. From then on, only emulated code is allowed to access
+ 	// this memory! If we *did* return here, initialization failed
+ 	OutputMessage("Initialization failure!\n");
++	// Other threads may run already and would keep the program open.
++	TerminateProcess(GetCurrentProcess(), ERROR_APP_DATA_CORRUPT);
+ 	return ERROR_APP_DATA_CORRUPT;
+ }
+diff --git a/src/loader/utf8.manifest b/src/loader/utf8.manifest
+new file mode 100644
+index 0000000..c3edbe1
+--- /dev/null
++++ b/src/loader/utf8.manifest
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
++  <application>
++    <windowsSettings>
++      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
++    </windowsSettings>
++  </application>
++</assembly>

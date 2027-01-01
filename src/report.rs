@@ -30,11 +30,18 @@ pub fn short_log(log: &str, secret: &[String]) -> String {
     out.push_str("\nLast lines:\n"); for l in &lines[lines.len().saturating_sub(200)..] { out.push_str(&text(l)); out.push('\n'); } out
 }
 
+/// The log of the 360 engine, if it is about this game.
+pub fn log_of(log: &Path, title: u32, secret: &[String]) -> Option<String> { let mut b = vec![]; let _ = fs::File::open(log).and_then(|f| f.take(64 << 20).read_to_end(&mut b)); let l = String::from_utf8_lossy(&b); l.contains(&format!("Title ID: {title:08X}")).then(|| short_log(&l, secret)) }
+/// The log of the engine for original Xbox games has no marks for warnings, so this is its beginning and its end.
+pub fn plain_log(log: &str, secret: &[String]) -> String {
+    let v: Vec<&str> = log.lines().map(str::trim_end).filter(|l| !l.is_empty() && !l.contains("...OK") && !l.ends_with(" successful")).collect(); let text = |l: &str| clean(&l.chars().take(400).collect::<String>(), secret) + "\n"; let n = v.len();
+    if n <= 400 { v.iter().map(|l| text(l)).collect() } else { format!("{}(and {} more)\n{}", v[..200].iter().map(|l| text(l)).collect::<String>(), n - 400, v[n - 200..].iter().map(|l| text(l)).collect::<String>()) }
+}
+
 /// Writes the report and returns the file.
-pub fn write(folder: &Path, log: &Path, a: &About, when: &str) -> std::io::Result<PathBuf> {
+pub fn write(folder: &Path, log: Option<String>, a: &About, when: &str) -> std::io::Result<PathBuf> {
     let mut t = format!("Crossbar problem report\n\nGame: {}\nTitle number: {:08X}\n", clean(&a.game, &a.secret), a.title); for (n, v) in &a.lines { if !v.is_empty() { t.push_str(&format!("{n}: {}\n", clean(v, &a.secret))); } }
-    let mut b = vec![]; let _ = fs::File::open(log).and_then(|f| f.take(64 << 20).read_to_end(&mut b)); let l = String::from_utf8_lossy(&b);
-    t.push('\n'); t.push_str(&if l.contains(&format!("Title ID: {:08X}", a.title)) { short_log(&l, &a.secret) } else { "The log of the engine belongs to another game or is empty. Start this game once, then save the report again.\n".into() });
+    t.push('\n'); t.push_str(&log.unwrap_or("The log of the engine belongs to another game or is empty. Start this game once, then save the report again.\n".into()));
     fs::create_dir_all(folder)?; let name: String = a.game.chars().filter(|c| c.is_alphanumeric() || " -.'".contains(*c)).take(60).collect(); let name = if name.trim().is_empty() { format!("{:08X}", a.title) } else { clean(name.trim(), &a.secret) };
     let p = folder.join(format!("{name} {when}.txt")); fs::write(&p, t.replace('\n', "\r\n"))?; Ok(p)
 }
