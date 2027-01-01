@@ -11,7 +11,7 @@ A console style menu for playing your own Xbox 360 games on a Windows PC. You co
 - Shows your games with their official artwork, saves, achievements and play time
 - Nine menu styles: a crossbar like on the PS3, the Xbox 360 dashboards from 2005 to 2012, Freestyle, Aurora and XeXMenu
 - A Guide on the Xbox button, in every game and in every style
-- **Your own games:** put `.iso` files into the `Games` folder, or pick files and folders from any drive in the menu
+- **Your own games:** put `.iso` files into the `Games` folder, pick files and folders from any drive in the menu, or drop them onto the window
 - **USB drives:** loads games that a 360 installed on a USB drive, and copies, moves, backs up and deletes saves in both directions
 - **Settings for each game** (Y, then **Game Settings**): resolution, smooth edges, sharpening, distant ground, picture shape and vibration. They are used from the next start of that game.
 - **Favorites and order:** put the games you like first, and sort the rest by last played, name or time played

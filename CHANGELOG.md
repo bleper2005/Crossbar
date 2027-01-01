@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.0 (January 1, 2027)
+- Drop .iso files or a folder with games onto the window to add them.
+- Controls in Settings shows all buttons and keys.
+
 ## 1.4.0 (January 1, 2027)
 - Automatic save backups: after each game, Crossbar keeps a copy of every save that changed. The newest 8 stay. Press Y on a save, then Restore a Backup. You can turn this off in Settings.
 

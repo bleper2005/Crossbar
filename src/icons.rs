@@ -19,6 +19,7 @@ pub fn svg(name: &str) -> String {
         "pen" => r#"<path fill="url(#s)" d="M66 11a6 6 0 0 1 8 0l11 11a6 6 0 0 1 0 8l-7 7-19-19zM54 23l19 19-37 37-25 6 6-25z"/>"#.into(),
         "window" => r#"<path fill-rule="evenodd" fill="url(#s)" d="M16 18h64a6 6 0 0 1 6 6v48a6 6 0 0 1-6 6H16a6 6 0 0 1-6-6V24a6 6 0 0 1 6-6zm2 18v34h60V36zm48-11v5h5v-5zm-10 0v5h5v-5z"/>"#.into(),
         "shield" => r#"<path fill-rule="evenodd" fill="url(#s)" d="M48 8l34 12v24c0 21-14 36-34 44C28 80 14 65 14 44V20zm-5 54l25-25-7-7-18 18-9-9-7 7z"/>"#.into(),
+        "pad" => r#"<path fill-rule="evenodd" fill="url(#s)" d="M14 26h68a8 8 0 0 1 8 8v28a8 8 0 0 1-8 8H14a8 8 0 0 1-8-8V34a8 8 0 0 1 8-8zm3 9v8h8v-8zm13.500 0v8h8v-8zm13.500 0v8h8v-8zm13.500 0v8h8v-8zm13.500 0v8h8v-8zM17 52v8h8v-8zm13.500 0v8h35v-8zM71 52v8h8v-8z"/>"#.into(),
         "star" => r#"<path fill="url(#s)" d="M48 9l11.500 25.500 27.800 3-20.800 18.700 5.900 27.400L48 69.500 23.600 83.600l5.900-27.400L8.700 37.500l27.800-3z"/>"#.into(),
         "order" => r#"<path fill="url(#s)" d="M12 18h44v9H12zM12 43.500h32v9H12zM12 69h20v9H12zM66 18h9v42h11L70.500 79 55 60h11z"/>"#.into(),
         "camera" => r#"<path fill-rule="evenodd" fill="url(#s)" d="M36 20h24l6 9h15a7 7 0 0 1 7 7v36a7 7 0 0 1-7 7H15a7 7 0 0 1-7-7V36a7 7 0 0 1 7-7h15zm12 17a16.500 16.500 0 1 0 0 33 16.500 16.500 0 0 0 0-33zm0 8a8.500 8.500 0 1 1 0 17 8.500 8.500 0 0 1 0-17z"/>"#.into(),
