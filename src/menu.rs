@@ -2,7 +2,8 @@
 //! Sizes and speeds were measured from a 1280x720 recording of a PS3 (unit = 1 of 720 lines).
 use crate::{saves::{self, Job, Trouble}, config::Config, gfx::*, pics, tune::{self, OPTS}, library::{Game, Library}, text::{Art, PAD}};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
-#[path = "dash.rs"] mod dash; use dash::DASHES;
+#[path = "dash.rs"] mod dash; use dash::{DASHES, SHOWN};
+#[path = "shelf.rs"] mod shelf; use shelf::Shelf;
 #[path = "guide.rs"] mod guide; pub use guide::Shot; use guide::Guide;
 #[path = "setup.rs"] mod setup; pub use setup::{PadNow, ALL}; use setup::Setup;
 
@@ -58,7 +59,7 @@ pub struct Menu {
     phase: Phase, clock: f32, pub time: f32, pub lib: Library, pub covers: Vec<Option<(TexId, TexId)>>, art_now: Option<usize>, art_a: f32, still: f32,
     pub sounds: Vec<Snd>, pub cfg: Config, pub pad: &'static str, colour: [f32; 3], light: f32, leaving: usize, list_a: f32, typing: Typing, pub me: Option<TexId>, pub tiles: Vec<(String, TexId)>, pub playing: bool, found: Vec<Found>, pub usb: saves::Usb, /** saves are being copied */ pub moving: bool, walk: Vec<(PathBuf, Vec<Entry>)>, slow: Option<f32>, pub fixes: crate::update::Games, /** a game that stopped by itself, until the menu tells it */ pub broke: Option<PathBuf>, looking: bool, pub loading: Option<Loading>, page: bool, page_a: f32, sure: bool, pub note: String, note_a: f32, note_t: f32,
     /// the menu that is shown now, and the change to another one
-    pub dash: usize, sw: Option<f32>, inside: bool, page_in: f32, dialog: f32, tile_a: f32, tile_at: (usize, usize), badges: RefCell<HashMap<(u32, String), TexId>>, disk: RefCell<HashMap<&'static str, Option<(u64, u64)>>>, disk_t: f32,
+    pub dash: usize, /** the PS3 style with the boxes of the games, number 9 */ cov: bool, shelves: Vec<Shelf>, shelf: usize, shelf_pos: f32, sw: Option<f32>, inside: bool, page_in: f32, dialog: f32, tile_a: f32, tile_at: (usize, usize), badges: RefCell<HashMap<(u32, String), TexId>>, disk: RefCell<HashMap<&'static str, Option<(u64, u64)>>>, disk_t: f32,
     pub guide: Guide, pub setup: Setup, view: View, /** textures nobody shows any more */ pub trash: Vec<TexId>,
 }
 
@@ -93,12 +94,15 @@ fn spent(s: u64) -> String { match s { 0..=59 => "Less than a minute".into(), 60
 
 impl Menu {
     pub fn new(cfg: Config, lib: Library) -> Self {
-        let intro = cfg.intro; let dash = cfg.dash.min(DASHES.len() - 1); let cat = Self::home(dash);
+        let intro = cfg.intro; let (dash, cov) = Self::dash_of(&cfg); let cat = Self::home(dash);
         let mut m = Self { cats: vec![], cat, cat_pos: cat as f32, stack: vec![], old: None, depth: 0., panel: Panel { title: String::new(), pos: 0., rows: vec![], sel: 0, now: None, a: 0., open: false, before: 0, up: None },
             info: Info { pic: Pic::Icon("disc"), rows: vec![], text: String::new(), a: 0., open: false }, phase: if intro { Phase::Intro } else { Phase::Menu }, clock: if intro { 0. } else { 9. }, time: 40., lib, covers: vec![], art_now: None, art_a: 0., still: 0.,
-            sounds: if intro { vec![Snd::Start] } else { vec![] }, cfg, pad: "xbox", colour: [0.; 3], light: 1., leaving: 0, list_a: 1., typing: Typing { title: "", text: String::new(), max: 15, row: 1, col: 0, shift: true, name: true, game: None, error: String::new(), a: 0., open: false }, me: None, tiles: vec![], playing: false, found: vec![], usb: saves::Usb::default(), moving: false, walk: vec![], slow: None, fixes: Default::default(), broke: None, looking: false, loading: None, page: false, page_a: 0., sure: false, note: String::new(), note_a: 0., note_t: 0., dash, sw: None, inside: false, page_in: 1., dialog: 0., tile_a: 1., tile_at: (0, 0), badges: Default::default(), disk: Default::default(), disk_t: 0., guide: Guide::default(), setup: Setup::default(), view: View::default(), trash: vec![] };
+            sounds: if intro { vec![Snd::Start] } else { vec![] }, cfg, pad: "xbox", colour: [0.; 3], light: 1., leaving: 0, list_a: 1., typing: Typing { title: "", text: String::new(), max: 15, row: 1, col: 0, shift: true, name: true, game: None, error: String::new(), a: 0., open: false }, me: None, tiles: vec![], playing: false, found: vec![], usb: saves::Usb::default(), moving: false, walk: vec![], slow: None, fixes: Default::default(), broke: None, looking: false, loading: None, page: false, page_a: 0., sure: false, note: String::new(), note_a: 0., note_t: 0., dash, cov, shelves: vec![], shelf: 0, shelf_pos: 0., sw: None, inside: false, page_in: 1., dialog: 0., tile_a: 1., tile_at: (0, 0), badges: Default::default(), disk: Default::default(), disk_t: 0., guide: Guide::default(), setup: Setup::default(), view: View::default(), trash: vec![] };
         m.setup.open = !m.cfg.greeted; m.names(); m.build(); m.colour = m.target_colour().0; m.light = m.target_colour().1; m
     }
+    fn dash_of(c: &Config) -> (usize, bool) { let d = c.dash.min(DASHES.len() - 1); if d == 9 { (0, true) } else { (d, false) } }
+    /// The number of the style that is shown.
+    pub fn dash_no(&self) -> usize { if self.cov { 9 } else { self.dash } }
     /// Where a menu starts: at the games.
     fn home(dash: usize) -> usize { match dash { 0 => 2, 1 => 1, _ => 0 } }
     /// Puts in the names the user gave.
@@ -189,7 +193,7 @@ impl Menu {
             user.push(it); }
         user.push(Item::new(Pic::Icon("power"), "Close Crossbar", "Back to Windows", Act::Quit).id("close"));
         let s = |i, t: &str, v: String, s| Item::new(Pic::Icon(i), t, v, Act::Setting(s));
-        let settings = vec![s("screen", "Dashboard", DASHES[self.dash].0.into(), Set::Dash), s("colour", "Color", COLOURS[self.cfg.colour.min(13)].0.into(), Set::Colour), s("sun", "Brightness Follows the Time of Day", on(self.cfg.daylight), Set::Daylight), s("sparkle", "Sparkles", on(self.cfg.sparkles), Set::Sparkles),
+        let settings = vec![s("screen", "Dashboard", DASHES[self.dash_no()].0.into(), Set::Dash), s("colour", "Color", COLOURS[self.cfg.colour.min(13)].0.into(), Set::Colour), s("sun", "Brightness Follows the Time of Day", on(self.cfg.daylight), Set::Daylight), s("sparkle", "Sparkles", on(self.cfg.sparkles), Set::Sparkles),
             s("music", "Menu Music", vol(if self.dash > 0 { self.cfg.music360 } else { self.cfg.music }), Set::Music), s("speaker", "Menu Sounds", vol(self.cfg.sounds), Set::Sounds), 
             s("cheat", "Cheat Menu in Games", if self.cfg.cheat_menu { "On (Back + D-pad up)".into() } else { "Off".into() }, Set::Cheats), s("clock", "Clock", if c24 { "24 hours" } else { "12 hours" }.into(), Set::Clock), s("play", "Opening Animation", on(self.cfg.intro), Set::Intro), s("shield", "Automatic Save Backups", on(self.cfg.backups), Set::Backups), s("order", "Order of Games", ORDERS[self.cfg.order.min(2)].into(), Set::Order), s("window", "Screen", if self.cfg.window { "Window" } else { "Full Screen" }.into(), Set::Window), s("update", "Automatic Updates", on(self.cfg.updates), Set::Updates), Item::new(Pic::Icon("info"), "Check for Updates", format!("Version {}", env!("CARGO_PKG_VERSION")), Act::Update).id("check"), Item::new(Pic::Icon("console"), "Original Xbox System Files", crate::xemu::words(&crate::xemu::find(&self.cfg.home)), Act::SystemFiles).id("system"), Item::new(Pic::Icon("game"), "Controller Setup", Some(tune::pad_words(None, &self.cfg.pad)).filter(|w| !w.is_empty()).unwrap_or("Buttons, sticks and vibration".into()), Act::Pads(ALL)).id("pads"), Item::new(Pic::Icon("info"), "Controls", "All buttons and keys", Act::Controls).id("controls"), Item::new(Pic::Icon("play"), "Setup", "The questions of the first start", Act::Welcome).id("setup"), Item::new(Pic::Icon("words"), "Discord Server", "For questions, problems and ideas", Act::Discord).id("discord")];
         let mut games: Vec<Item> = g.iter().enumerate().map(|(i, x)| { let mut it = Item::new(Pic::Cover(i), x.name.clone(), { let t = if x.played == 0 { "Not played yet".into() } else { format!("Last played {}", date(x.played, c24)) }; if self.cfg.favorites.contains(&x.file()) { format!("Favorite   {t}") } else { t } }, Act::Play(i)).id(x.file());
@@ -202,7 +206,7 @@ impl Menu {
             it.kids = x.achievements.iter().enumerate().map(|(k, a)| Item::new(if a.badge.is_empty() { Pic::Icon(if a.done { "gold" } else { "locked" }) } else { Pic::Badge(i, k) }, a.name.clone(), if a.done { format!("{} G   {}", a.score, a.text) } else { format!("{} G", a.score) }, Act::TrophyInfo(i, k))).collect(); it }).collect();
         if trophies.is_empty() { trophies.push(Item::new(Pic::Icon("locked"), "No achievements yet", "They appear after you have played a game", Act::None)); }
         // every game has a page with all that belongs to it
-        for it in &mut games { let Act::Play(i) = it.act else { continue }; let x = &g[i]; let p = x.points(); let mut k = vec![Item::new(Pic::Cover(i), "Play", self.cfg.played.get(&x.time_key()).map_or("Not played yet".into(), |t| format!("Played for {}", spent(*t).to_lowercase())), Act::Start(i))];
+        for it in &mut games { let Act::Play(i) = it.act else { continue }; let x = &g[i]; let p = x.points(); let mut k = vec![Item::new(if self.cov { Pic::Icon("play") } else { Pic::Cover(i) }, "Play", self.cfg.played.get(&x.time_key()).map_or("Not played yet".into(), |t| format!("Played for {}", spent(*t).to_lowercase())), Act::Start(i))];
             if let Some(t) = trophies.iter().find(|t| t.pic == Pic::Cover(i) || matches!(t.pic, Pic::Cover(o) if g[o].id == x.id)) { let mut a = Item::new(Pic::Icon("gold"), "Achievements", format!("{} of {}   {} G", p.2, p.3, p.0), Act::Open).id("ach"); a.kids = t.kids.clone(); k.push(a); }
             if let Some(t) = saves.iter().find(|t| matches!(t.pic, Pic::Cover(o) if g[o].id == x.id)) { let mut a = Item::new(Pic::Icon("saves"), "Saved Games", t.sub.clone(), Act::Open).id("sav"); a.kids = t.kids.clone(); k.push(a); }
             let set = self.cfg.tuned.get(&x.file()); k.extend([Item::new(Pic::Icon("camera"), "Pictures", "Taken in this game", Act::Pics(i)), Item::new(Pic::Icon("game"), "Controller", if tune::pad_own(set) { Some(tune::pad_words(set, &self.cfg.pad)).filter(|w| !w.is_empty()).unwrap_or("Normal".into()) } else { "Like all games".into() }, Act::Pads(i)), Item::new(Pic::Icon("list"), "Cheats and Patches", self.patch_words(i), Act::Patches(i)), Item::new(Pic::Icon("settings"), "Game Settings", Some(tune::words(set)).filter(|w| !w.is_empty()).unwrap_or("Normal".into()), Act::Tune(i)), Item::new(Pic::Icon("info"), "Information", "Size, file and more", Act::GameInfo(i))]); if x.old { k.retain(|i| !matches!(i.act, Act::Patches(_))); } it.kids = k; }
@@ -211,9 +215,9 @@ impl Menu {
         if games.is_empty() { let mut i = Item::new(Pic::Icon("disc"), "No games yet", "Press here to add your own .iso files", Act::Browse(PathBuf::new())).id("none"); i.kids = self.walk_items(0); games.push(i); }
         else { let mut i = Item::new(Pic::Icon("folder"), "Add Your Own Games", "Copies of discs you own, as .iso files", Act::Browse(PathBuf::new())).id("add"); i.kids = self.walk_items(0); games.push(i); }
         let u = self.usb_item();
-        let new: Vec<(&'static str, &'static str, Vec<Item>)> = if self.dash == 0 { games.push(u); if self.lib.gamertag.is_empty() { user.insert(0, Item::new(Pic::Icon("user"), "No profile yet", "Start any Xbox 360 game once to get one", Act::None)); } vec![("Users", "user", user), ("Settings", "settings", settings), ("Game", "game", games), ("Saves", "saves", saves), ("Achievements", "trophies", trophies)] } else { self.arrange(user, settings, games, recent, u, saves, trophies) };
+        let new: Vec<(&'static str, &'static str, Vec<Item>)> = if self.dash == 0 { games.push(u); if self.lib.gamertag.is_empty() { user.insert(0, Item::new(Pic::Icon("user"), "No profile yet", "Start any Xbox 360 game once to get one", Act::None)); } vec![("Users", "user", user), ("Settings", "settings", settings), (if self.cov { "Games" } else { "Game" }, "game", games), ("Saves", "saves", saves), ("Achievements", "trophies", trophies)] } else { self.arrange(user, settings, games, recent, u, saves, trophies) };
         let ids: Vec<String> = self.cats.iter().map(|c| c.list.items[c.list.sel].id.clone()).collect(); let inner: Vec<String> = self.stack.iter().map(|l| l.items[l.sel].id.clone()).collect(); let old = std::mem::take(&mut self.cats);
-        self.cats = new.into_iter().enumerate().map(|(i, (name, icon, items))| { let was = old.get(i).map_or(0, |c: &Cat| c.list.sel); let sel = ids.get(i).and_then(|k| items.iter().position(|x| x.id == *k)).unwrap_or(was).min(items.len() - 1); Cat { name, icon, list: List { pos: old.get(i).map_or(sel as f32, |c| if sel == was { c.list.pos } else { sel as f32 }), items, sel } } }).collect(); self.cat = self.cat.min(self.cats.len() - 1);
+        self.cats = new.into_iter().enumerate().map(|(i, (name, icon, items))| { let was = old.get(i).map_or(0, |c: &Cat| c.list.sel); let sel = ids.get(i).and_then(|k| items.iter().position(|x| x.id == *k)).unwrap_or(was).min(items.len() - 1); Cat { name, icon, list: List { pos: old.get(i).map_or(sel as f32, |c| if sel == was { c.list.pos } else { sel as f32 }), items, sel } } }).collect(); self.cat = self.cat.min(self.cats.len() - 1); self.make_shelves();
         // opened folders get their new contents too
         let l = &self.cats[self.cat].list; let mut kids = l.items[l.sel].kids.clone();
         for i in 0..self.stack.len() { if kids.is_empty() { self.stack.truncate(i); break; } let l = &mut self.stack[i]; let sel = kids.iter().position(|x| x.id == inner[i]).unwrap_or(l.sel).min(kids.len() - 1); if sel != l.sel { l.pos = sel as f32; } l.sel = sel; l.items = kids; kids = l.items[l.sel].kids.clone(); }
@@ -255,9 +259,9 @@ impl Menu {
     pub fn game_over(&mut self) { self.guide.end(); self.phase = Phase::Returning; self.clock = 0.; self.playing = false; self.sounds.push(Snd::Back); }
     pub fn music_level(&self) -> f32 { match self.phase { Phase::Leaving | Phase::Gone => 0., Phase::Intro if self.clock < 2.6 => 0., _ => 1. } }
 
-    fn value(&self, s: Set) -> usize { let c = &self.cfg; match s { Set::Backups => !c.backups as usize, Set::Order => c.order.min(2), Set::Dash => c.dash, Set::Music if self.dash > 0 => c.music360 as usize, Set::Colour => c.colour, Set::Daylight => !c.daylight as usize, Set::Sparkles => !c.sparkles as usize, Set::Music => c.music as usize, Set::Sounds => c.sounds as usize, Set::Updates => !c.updates as usize, Set::Cheats => !c.cheat_menu as usize, Set::Clock => c.clock24 as usize, Set::Intro => !c.intro as usize, Set::Window => c.window as usize } }
+    fn value(&self, s: Set) -> usize { let c = &self.cfg; match s { Set::Backups => !c.backups as usize, Set::Order => c.order.min(2), Set::Dash => SHOWN.iter().position(|d| *d == c.dash).unwrap_or(0), Set::Music if self.dash > 0 => c.music360 as usize, Set::Colour => c.colour, Set::Daylight => !c.daylight as usize, Set::Sparkles => !c.sparkles as usize, Set::Music => c.music as usize, Set::Sounds => c.sounds as usize, Set::Updates => !c.updates as usize, Set::Cheats => !c.cheat_menu as usize, Set::Clock => c.clock24 as usize, Set::Intro => !c.intro as usize, Set::Window => c.window as usize } }
     fn apply(&mut self, s: Set, v: usize) { let c = &mut self.cfg; match s { Set::Dash => {} Set::Order => c.order = v, Set::Backups => c.backups = v == 0, Set::Music if self.dash > 0 => c.music360 = v as u32, Set::Colour => c.colour = v, Set::Daylight => c.daylight = v == 0, Set::Sparkles => c.sparkles = v == 0, Set::Music => c.music = v as u32, Set::Sounds => c.sounds = v as u32, Set::Updates => c.updates = v == 0, Set::Cheats => c.cheat_menu = v == 0, Set::Clock => c.clock24 = v == 1, Set::Intro => c.intro = v == 0, Set::Window => c.window = v == 1 } }
-    fn choices(s: Set) -> Vec<String> { match s { Set::Order => ORDERS.iter().map(|o| o.to_string()).collect(), Set::Dash => DASHES.iter().map(|d| d.0.to_string()).collect(), Set::Colour => COLOURS.iter().map(|c| c.0.to_string()).collect(), Set::Music | Set::Sounds => (0..=10).map(|i| if i == 0 { "Off".into() } else { i.to_string() }).collect(), Set::Clock => vec!["12 hours".into(), "24 hours".into()], Set::Window => vec!["Full Screen".into(), "Window".into()], _ => vec!["On".into(), "Off".into()] } }
+    fn choices(s: Set) -> Vec<String> { match s { Set::Order => ORDERS.iter().map(|o| o.to_string()).collect(), Set::Dash => SHOWN.iter().map(|d| DASHES[*d].0.to_string()).collect(), Set::Colour => COLOURS.iter().map(|c| c.0.to_string()).collect(), Set::Music | Set::Sounds => (0..=10).map(|i| if i == 0 { "Off".into() } else { i.to_string() }).collect(), Set::Clock => vec!["12 hours".into(), "24 hours".into()], Set::Window => vec!["Full Screen".into(), "Window".into()], _ => vec!["On".into(), "Off".into()] } }
 
     pub fn press(&mut self, k: Key, held: bool) -> Option<Do> {
         self.still = 0.;
@@ -286,7 +290,7 @@ impl Menu {
             return None;
         }
         if self.view.open { return self.press_view(k, held); }
-        if self.dash > 0 { return self.press_x(k, held); }
+        if self.dash > 0 { return self.press_x(k, held); } if let Some(r) = self.press_shelves(k, held) { return r; }
         match k {
             Key::TabLeft | Key::TabRight => { let to = if k == Key::TabLeft { self.cat.saturating_sub(1) } else { (self.cat + 1).min(self.cats.len() - 1) };
                 if to != self.cat { self.old = None; self.stack.clear(); self.cat = to; let l = &mut self.cats[to].list; l.pos = l.sel as f32; self.list_a = 0.; self.sounds.push(Snd::Tab); } }
@@ -402,7 +406,7 @@ impl Menu {
             Act::Play(_) if self.moving => { self.say("A save is still being copied. Try again in a moment."); self.sounds.push(Snd::No); }
             Act::Play(i) => { self.phase = Phase::Leaving; self.clock = 0.; self.leaving = i; self.sounds.push(Snd::Launch); return Some(Do::Play(i)); }
             Act::Setting(s) => { let v = self.value(s); let rows = Self::choices(s).into_iter().enumerate().map(|(i, t)| (t, Act::Pick(s, i))).collect(); self.panel = Panel { title: self.item().title.clone(), pos: v as f32, rows, sel: v, now: Some(v), a: self.panel.a, open: true, before: v, up: None }; self.sounds.push(Snd::Panel); }
-            Act::Pick(Set::Dash, v) => { if v == self.dash { self.sounds.push(Snd::Back); return None; } self.cfg.dash = v; self.sw = Some(0.); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
+            Act::Pick(Set::Dash, v) => { let v = SHOWN[v.min(SHOWN.len() - 1)]; if v == self.dash_no() { self.sounds.push(Snd::Back); return None; } self.cfg.dash = v; self.sw = Some(0.); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
             Act::Pick(s, v) => { self.apply(s, v); self.build(); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
             Act::GameInfo(i) => { let g = self.lib.games[i].clone(); let t = self.cfg.played.get(&g.time_key()).copied();
                 self.show(Pic::Cover(i), vec![("Title", g.name.clone()), ("Last Played", date(g.played, c24)), ("Time Played", t.map_or("Counted from now on".into(), spent)), (if g.old { "Console" } else { "Achievements" }, if g.old { "Original Xbox".into() } else { format!("{} of {}", g.achievements.iter().filter(|a| a.done).count(), g.achievements.len()) }), ("Size", size(g.size)), ("Settings", Some(tune::words(self.cfg.tuned.get(&g.file()))).filter(|w| !w.is_empty()).unwrap_or("Normal".into())), ("Title Number", format!("{:08X}", g.id)), ("File", g.iso.display().to_string())], self.fixes.get(&format!("{:08X}", g.id)).map(|f| f.note.clone()).unwrap_or_default()); }
@@ -448,7 +452,7 @@ impl Menu {
         (col, if self.cfg.daylight { mix(0.22, 1., day.powf(0.8)) } else { 1. })
     }
     pub fn tick(&mut self, dt: f32) {
-        self.time += dt; self.clock += dt; self.still += dt; self.tick_guide(dt);
+        self.time += dt; self.clock += dt; self.still += dt; self.tick_guide(dt); self.tick_shelves(dt);
         match self.phase { Phase::Intro if self.clock > 3.0 => { self.phase = Phase::Menu; self.clock = 0.; self.still = 0.; } Phase::Leaving if self.clock > 1.25 => { self.phase = Phase::Gone; self.clock = 0.; } Phase::Returning if self.clock > 0.8 => { self.phase = Phase::Menu; self.clock = 9.; self.still = 0.; } _ => {} }
         if let Some(t) = &mut self.sw { *t += dt; if *t > 0.32 { self.sw = None; self.change_dash(); } }
         // the blades are heavier and show their contents only once they stand still
@@ -462,7 +466,7 @@ impl Menu {
         go(&mut self.panel.a, self.panel.open as u8 as f32, dt); go(&mut self.info.a, self.info.open as u8 as f32, dt); go(&mut self.typing.a, self.typing.open as u8 as f32, dt); go(&mut self.page_a, (self.page && self.loading.is_some()) as u8 as f32, dt);
         let (tc, tl) = self.target_colour(); let k = 1. - (-5. * dt).exp(); for i in 0..3 { self.colour[i] += (tc[i] - self.colour[i]) * k; } self.light += (tl - self.light) * k;
         // the game's own background appears after resting on it for a moment
-        let want = match self.item().pic { Pic::Cover(i) if self.phase == Phase::Menu && self.still > 0.75 && self.dash == 0 && self.stack.is_empty() && self.cats[self.cat].icon == "game" && self.covers.get(i).is_some_and(|c| c.is_some_and(|c| c.1 != WHITE)) => Some(i), _ => None };
+        let want = match if self.cov && self.stack.len() == 1 { let l = &self.cats[self.cat].list; l.items[l.sel].pic } else { self.item().pic } { Pic::Cover(i) if self.phase == Phase::Menu && (self.still > 0.75 || self.cov && self.stack.len() == 1 && self.art_now == Some(i)) && self.dash == 0 && self.stack.len() <= self.cov as usize && self.cats[self.cat].icon == "game" && self.covers.get(i).is_some_and(|c| c.is_some_and(|c| c.1 != WHITE)) => Some(i), _ => None };
         let keep = self.phase == Phase::Leaving && self.art_now == Some(self.leaving);
         if want.is_some() && (self.art_a < 0.02 || self.art_now == want) { self.art_now = want; self.art_a = (self.art_a + dt / 0.55).min(1.); } else if !keep { self.art_a = (self.art_a - dt / 0.25).max(0.); }
         go(&mut self.setup.a, self.setup.open as u8 as f32, dt); if self.setup.test { if self.info.open { self.test_rows(); } else { self.setup.test = false; } }
@@ -470,7 +474,7 @@ impl Menu {
     }
 
     /// Puts the chosen dashboard in, at the beginning of its menu.
-    fn change_dash(&mut self) { self.dash = self.cfg.dash.min(DASHES.len() - 1); self.stack.clear(); self.old = None; self.cats.clear(); self.cat = Self::home(self.dash); self.cat_pos = self.cat as f32; self.depth = 0.; self.inside = false; self.dialog = 0.; self.panel.open = false; self.panel.a = 0.; self.art_a = 0.; self.build(); self.list_a = 0.; self.clock = 0.; self.phase = if self.cfg.intro { self.sounds.push(Snd::Start); Phase::Intro } else { Phase::Menu }; }
+    fn change_dash(&mut self) { (self.dash, self.cov) = Self::dash_of(&self.cfg); self.shelf = 0; self.stack.clear(); self.old = None; self.cats.clear(); self.cat = Self::home(self.dash); self.cat_pos = self.cat as f32; self.depth = 0.; self.inside = false; self.dialog = 0.; self.panel.open = false; self.panel.a = 0.; self.art_a = 0.; self.build(); self.list_a = 0.; self.clock = 0.; self.phase = if self.cfg.intro { self.sounds.push(Snd::Start); Phase::Intro } else { Phase::Menu }; }
 
     fn pic(&self, g: &mut Gfx, art: &mut Art, b: &mut Batch, p: Pic, x: f32, y: f32, s: f32, a: f32) -> f32 {
         // s: 0 = small, 1 = selected, above = selected with the panel open. Gives back half of the width.
@@ -492,17 +496,17 @@ impl Menu {
     fn draw_list(&self, g: &mut Gfx, art: &mut Art, b: &mut Batch, l: &List, level: usize, a: f32) {
         let come = if level == 0 { (self.cat as f32 - self.cat_pos) * 110. } else { 0. };
         let rel = level as f32 - self.depth; if rel > 1.0 || rel < -1.6 { return; }
-        let pan = self.panel.a; let home = if level == 0 { 376. } else { 413. }; let here = 1. - rel.abs().min(1.); // 1 = this list has the focus
+        let pan = self.panel.a; let home = if level == 0 { if self.cov { 160. } else { 376. } } else if level == 1 && self.cov && self.cats[self.cat].icon == "game" { 440. } else { 413. }; let here = 1. - rel.abs().min(1.); // 1 = this list has the focus
         let x = if rel <= 0. { mix(home, 113., -rel) } else { mix(home, 540., rel) } - pan * mix(20., 62., here) + come; let base = 333.;
         let look = if rel <= 0. { 1. } else { 1. - rel }; let any = l.items.iter().any(|i| !matches!(i.pic, Pic::Icon(_))); let glow = 0.55 + 0.25 * (self.time * 2.6).sin();
         for (i, it) in l.items.iter().enumerate() {
             let d = i as f32 - l.pos; if d < -7. || d > 8. || (self.phase == Phase::Leaving && level == 0 && i == l.sel) { continue; } // the starting game is drawn on its own
             let s = (1. - d.abs()).max(0.); let cover = !matches!(it.pic, Pic::Icon(_)); let step = if any { 60. } else { 53. };
-            let up = if level == 0 { 253. } else if cover { 104. } else { 100. }; // the first list jumps over the row of categories
+            let up = if level == 0 && !self.cov { 253. } else if cover { 104. } else { 100. }; // the first list jumps over the row of categories
             let y = base + if d > 0. { let f = d.min(1.); f * if any { 112. } else { 108. } + (d - f) * step } else { let f = (-d).min(1.); -f * up - (-d - f) * step };
-            let cross = if level == 0 && d < 0. && d > -1. { ((-d - 0.5).abs() * 2.).powi(2) } else { 1. };
+            let cross = if level == 0 && !self.cov && d < 0. && d > -1. { ((-d - 0.5).abs() * 2.).powi(2) } else { 1. };
             let mut al = a * look * cross * mix(0.70, 1., s); if rel < 0. { al *= mix(mix(0.12, 1., s), 1., 1. + rel.max(-1.)); }
-            al *= mix(1., mix(0.35, 1., s), pan * here); let edge = ((y + 20.) / 60.).clamp(0., 1.) * ((740. - y) / 60.).clamp(0., 1.); al *= edge;
+            al *= mix(1., mix(0.35, 1., s), pan * here); let edge = if self.cov { (y - 118.) / 40. } else { (y + 20.) / 60. }.clamp(0., 1.) * ((740. - y) / 60.).clamp(0., 1.); al *= edge;
             if al < 0.004 { continue; }
             let half = self.pic(g, art, b, it.pic, x, y, s * (1. + 0.42 * pan * here), al);
             // the words: only the list with the focus shows them
@@ -533,25 +537,25 @@ impl Menu {
         if let Some(Some(Some((_, t)))) = self.art_now.map(|i| self.covers.get(i).copied()) {
             let (tw, th) = g.get(t); let k = (w / tw).max(720. / th); let (iw, ih) = (tw * k, th * k); b.add(t, [(w - iw) / 2., (720. - ih) / 2., iw, ih], Look::alpha(aa));
             let sh = aa * if self.phase == Phase::Leaving { 1. - ease(self.clock / 0.4) } else { 1. }; // shade on the left so the menu stays readable
-            b.add(WHITE, [0., 0., w * 0.72, 720.], Look { c0: [0., 0., 0., 0.80 * sh], c1: [0., 0., 0., 0.], ..Look::alpha(1.) }); b.add(WHITE, [0., 0., w, 720.], Look::color([0., 0., 0., 0.18 * sh]));
+            b.add(WHITE, [0., 0., w * 0.72, 720.], Look { c0: [0., 0., 0., 0.80 * sh], c1: [0., 0., 0., 0.], ..Look::alpha(1.) }); b.add(WHITE, [0., 0., w, 720.], Look::color([0., 0., 0., if self.cov { mix(0.18, 0.62, ease(self.depth.min(1.))) } else { 0.18 } * sh]));
         }
         if menu > 0.003 {
             let d1 = self.depth.min(1.); let pan = self.panel.a;
             // the chosen list, then the row of categories over it
-            let list = &self.cats[self.cat].list; self.draw_list(g, art, b, list, 0, menu * self.list_a);
+            let list = &self.cats[self.cat].list; let box_a = self.cov && self.cats[self.cat].icon == "game"; if box_a { self.draw_shelves(g, art, b, w, menu * self.list_a * (2. - self.depth).clamp(0., 1.), ease(d1)); } else { self.draw_list(g, art, b, list, 0, menu * self.list_a); }
             for (i, l) in self.stack.iter().enumerate() { self.draw_list(g, art, b, l, i + 1, menu); }
             if let Some(o) = &self.old { self.draw_list(g, art, b, o, self.stack.len() + 1, menu); }
-            for (i, c) in self.cats.iter().enumerate() {
+            if self.cov { self.draw_top(g, art, b, w, menu); } else { for (i, c) in self.cats.iter().enumerate() {
                 let d = i as f32 - self.cat_pos; let s = (1. - d.abs()).max(0.); let gap = |d: f32| { let f = d.abs().min(1.); (f * 141. + (d.abs() - f) * 134.) * d.signum() };
                 let x = 376. + gap(d) + slide * (1. + d * 0.35) - d1 * mix(60., 261., s) - pan * 20.; let z = mix(58., 74., s) * mix(1., 0.94, d1); let a = menu * mix(mix(0.62, 0.14, d1), 1., s);
                 let t = art.icon(g, c.icon); b.add(t, [x - z / 2., 195. - z / 2., z, z], Look::alpha(a * mix(1., 0.6, pan)));
                 let ta = menu * s * s * (1. - d1); let tw = art.width(c.name, 14.); Self::words(g, art, b, c.name, x - tw / 2., 239., 14., ta * mix(1., 0.6, pan), 0.);
-            }
-            if d1 > 0.02 { let t = art.icon(g, "arrow"); b.add(t, [228. - 12. + (1. - d1) * 60. - pan * 40., 333. - 12., 24., 24.], Look::alpha(menu * d1 * 0.9)); }
+            } }
+            if d1 > 0.02 { let t = art.icon(g, "arrow"); b.add(t, [if box_a && self.depth < 1.5 { 378. } else { 228. } - 12. + (1. - d1) * 60. - pan * 40., 333. - 12., 24., 24.], Look::alpha(menu * d1 * 0.9)); }
             // clock; hidden while a game's picture (with its logo there) is shown
-            let n = now(); Self::words_right(g, art, b, &format!("{}/{}  {}", n.month, n.day, clock(n.hour, n.minute, self.cfg.clock24)), w - 113., 70., 19., menu * (1. - ease(self.art_a)));
+            if self.cov { self.draw_hints(g, art, b, w, menu); } else { let n = now(); Self::words_right(g, art, b, &format!("{}/{}  {}", n.month, n.day, clock(n.hour, n.minute, self.cfg.clock24)), w - 113., 70., 19., menu * (1. - ease(self.art_a))); }
             // hint for the options
-            if !self.item().options.is_empty() { let a = menu * (1. - pan) * 0.9; let x = w - 190.; b.add(WHITE, [x, 635., 108., 27.], Look { c0: [0.45, 0.46, 0.5, 0.34 * a], c1: [0.1, 0.1, 0.12, 0.42 * a], radius: 3., down: true, ..Look::alpha(1.) });
+            if !self.cov && !self.item().options.is_empty() { let a = menu * (1. - pan) * 0.9; let x = w - 190.; b.add(WHITE, [x, 635., 108., 27.], Look { c0: [0.45, 0.46, 0.5, 0.34 * a], c1: [0.1, 0.1, 0.12, 0.42 * a], radius: 3., down: true, ..Look::alpha(1.) });
                 let t = art.icon(g, if self.pad == "ps" { "btnTriangle" } else { "btnY" }); b.add(t, [x + 10., 640., 17., 17.], Look::alpha(a)); Self::words(g, art, b, "Options", x + 36., 648.5, 14., a, 0.); }
         }
         self.draw_view(g, art, b, w, if self.phase == Phase::Menu { 1. } else { 0. });
@@ -615,7 +619,7 @@ impl Menu {
     }
     fn draw_start(&self, g: &mut Gfx, art: &mut Art, b: &mut Batch, w: f32) {
         // the chosen game's cover comes to the middle while everything else goes dark
-        if self.phase == Phase::Leaving { let k = ease(self.clock / 0.7); let out = 1. - ease((self.clock - 0.85) / 0.4); let s = 1. + k * 1.1; self.pic(g, art, b, Pic::Cover(self.leaving), mix(if self.dash == 0 { 376. } else { w / 2. }, w / 2., k), mix(333., 340., k), s, out * if self.dash == 0 { 1. } else { k }); }
+        if self.phase == Phase::Leaving { let k = ease(self.clock / 0.7); let out = 1. - ease((self.clock - 0.85) / 0.4); let s = 1. + k * 1.1; if self.cov { self.draw_box_start(g, art, b, w, k, out); } else { self.pic(g, art, b, Pic::Cover(self.leaving), mix(if self.dash == 0 { 376. } else { w / 2. }, w / 2., k), mix(333., 340., k), s, out * if self.dash == 0 { 1. } else { k }); } }
         if self.phase == Phase::Gone { let a = ease(self.clock / 0.8); let t = format!("Starting {}", self.lib.games.get(self.leaving).map_or("", |g| &g.name)); let tw = art.width(&t, 17.); Self::words(g, art, b, &t, (w - tw) / 2., 360., 17., a * 0.8, 0.);
             let a2 = ease((self.clock - 6.) / 1.5) * 0.6; let t = "Preparing the graphics. This takes longest the first time."; let tw = art.width(t, 13.); Self::words(g, art, b, t, (w - tw) / 2., 424., 13., a2, 0.);
             for i in 0..3 { let p = 0.25 + 0.75 * (0.5 + 0.5 * (self.time * 4.2 - i as f32 * 0.9).sin()).powi(2); b.add(WHITE, [w / 2. - 19. + i as f32 * 16., 392., 6., 6.], Look { radius: 3., ..Look::alpha(a * p * 0.85) }); } }

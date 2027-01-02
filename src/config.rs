@@ -34,7 +34,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { xenia: PathBuf::new(), game_folders: vec!["Games".into()], isos: vec![], updates: true, version: String::new(), extra_args: vec![], extra_args_xbox: vec![], dash: 0, music360: 0, colour: 0, daylight: true, sparkles: true,
+        Self { xenia: PathBuf::new(), game_folders: vec!["Games".into()], isos: vec![], updates: true, version: String::new(), extra_args: vec![], extra_args_xbox: vec![], dash: 9, music360: 0, colour: 0, daylight: true, sparkles: true,
             music: 4, sounds: 7, window: false, cheat_menu: true, clock24: false, intro: true, motto: String::new(), engine: PathBuf::new(), usb_speed: 27e6, usb_check: 200e6, unfinished: PathBuf::new(), usb_folders: vec![], played: BTreeMap::new(), favorites: vec![], order: 0, backups: true, names: BTreeMap::new(), last: BTreeMap::new(), tuned: BTreeMap::new(), pad: BTreeMap::new(), patched: BTreeMap::new(), sums: BTreeMap::new(), greeted: false, file: PathBuf::new(), home: PathBuf::new() }
     }
 }

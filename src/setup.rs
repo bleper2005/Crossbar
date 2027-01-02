@@ -89,24 +89,24 @@ impl Menu {
     pub fn wants_pad(&self) -> bool { self.setup.test || self.setup.open }
 
     // ---- the first start
-    fn setup_rows(&self) -> Vec<String> { match self.setup.step { 0 => vec!["Begin".into(), "Skip".into()], 1 => DASHES.iter().map(|d| d.0.to_string()).collect(), 2 => vec!["Next".into(), "Open the Games Folder".into(), "My Games Are Still on Discs".into()], 3 => vec!["Next".into()], 4 => vec!["Next".into()], _ => vec!["Done".into()] } }
+    fn setup_rows(&self) -> Vec<String> { match self.setup.step { 0 => vec!["Begin".into(), "Skip".into()], 1 => SHOWN.iter().map(|d| DASHES[*d].0.to_string()).collect(), 2 => vec!["Next".into(), "Open the Games Folder".into(), "My Games Are Still on Discs".into()], 3 => vec!["Next".into()], 4 => vec!["Next".into()], _ => vec!["Done".into()] } }
     fn setup_words(&self) -> (&'static str, Vec<String>) {
         let n = self.lib.games.len(); match self.setup.step {
             0 => ("Welcome to Crossbar", vec!["Crossbar plays your own Xbox games on this PC. First a few questions.".into(), "Crossbar is not for piracy. Only use copies of discs you own.".into(), "You can open this again in the settings.".into()]),
-            1 => ("Choose a Menu", vec![DASHES[self.setup.sel.min(DASHES.len() - 1)].1.into(), "All of them have the same games and settings. You can change it at any time.".into()]),
+            1 => ("Choose a Menu", vec![DASHES[SHOWN[self.setup.sel.min(SHOWN.len() - 1)]].1.into(), "All of them have the same games and settings. You can change it at any time.".into()]),
             2 => ("Your Games", vec!["Crossbar plays copies of discs you own, as .iso files. Put them into the folder Games, or drop them onto this window.".into(), match n { 0 => "No games found yet.".into(), 1 => "1 game found.".into(), n => format!("{n} games found.") }]),
             3 => ("From a Disc to This PC", vec!["1. Plug a USB drive with 16 GB or more into your Xbox 360. Format it there under Settings, System, Storage.".into(), "2. Put the disc in. Press Y on the game in the 360's menu, choose Install, then the USB drive.".into(), "3. Plug the drive into this PC. In Crossbar, open USB Drive and choose Load Games from USB.".into(), "A 360 can only install its own discs. Games of the original Xbox need another way to an .iso file.".into()]),
             4 => ("Controller", vec![match &self.setup.pad { Some(p) => format!("Found: {}", p.name), None => "No controller found. Plug one in or connect it in Windows. It shows up here by itself.".into() }, "The keyboard works too: arrow keys, Enter and Esc.".into(), "Buttons, dead zones and vibration can be changed under Controller Setup in the settings.".into()]),
             _ => ("Ready", vec![if self.pad == "ps" { "Press Triangle on a game for its page and settings." } else { "Press Y on a game for its page and settings." }.into(), if self.pad == "ps" { "In a game, the PS button opens the Guide." } else { "In a game, the Xbox button opens the Guide." }.into()]) }
     }
-    fn setup_to(&mut self, s: usize) { self.setup.step = s; self.setup.sel = if s == 1 { self.dash } else { 0 }; self.sounds.push(Snd::Page); }
+    fn setup_to(&mut self, s: usize) { self.setup.step = s; self.setup.sel = if s == 1 { SHOWN.iter().position(|d| *d == self.dash_no()).unwrap_or(0) } else { 0 }; self.sounds.push(Snd::Page); }
     fn setup_end(&mut self) -> Option<Do> { self.setup.open = false; self.cfg.greeted = true; self.sounds.push(Snd::Enter); Some(Do::Saved) }
     pub(super) fn press_setup(&mut self, k: Key, held: bool) -> Option<Do> {
         let n = self.setup_rows().len(); let s = &mut self.setup; let old = s.sel;
         match k {
             Key::Up => s.sel = s.sel.saturating_sub(1), Key::Down => s.sel = (s.sel + 1).min(n - 1),
             Key::Back if !held => if s.step > 0 { let to = if s.step == 4 { 2 } else { s.step - 1 }; self.setup_to(to); self.sounds.pop(); self.sounds.push(Snd::Back); return None; },
-            Key::Enter if !held => match (s.step, s.sel) { (0, 1) | (5, _) => return self.setup_end(), (1, v) => { self.setup_to(2); if v != self.dash { self.cfg.dash = v; self.sw = Some(0.); return Some(Do::Saved); } } (2, 1) => { self.sounds.push(Snd::Enter); return Some(Do::OpenFolder); } (2, 2) => self.setup_to(3), (2, _) => self.setup_to(4), (x, _) => self.setup_to((x + 1).min(STEPS - 1)) },
+            Key::Enter if !held => match (s.step, s.sel) { (0, 1) | (5, _) => return self.setup_end(), (1, v) => { self.setup_to(2); let v = SHOWN[v.min(SHOWN.len() - 1)]; if v != self.dash_no() { self.cfg.dash = v; self.sw = Some(0.); return Some(Do::Saved); } } (2, 1) => { self.sounds.push(Snd::Enter); return Some(Do::OpenFolder); } (2, 2) => self.setup_to(3), (2, _) => self.setup_to(4), (x, _) => self.setup_to((x + 1).min(STEPS - 1)) },
             _ => {}
         }
         if self.setup.sel != old { self.sounds.push(Snd::Move); } None
