@@ -29,6 +29,8 @@ jobs:
           path: /tmp/ccache
           key: xemu-${{ github.sha }}
           restore-keys: xemu-
+      - name: Install curl
+        run: apt-get update && apt-get install -qy curl
       - name: Get xemu's source and add the Crossbar part
         run: |
           git config --global --add safe.directory '*'
