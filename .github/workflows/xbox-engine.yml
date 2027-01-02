@@ -5,6 +5,7 @@ name: Xbox engine (xemu)
 on:
   workflow_dispatch:
   push:
+    branches: [xemu]
     paths: ["engine-xemu/**", ".github/workflows/xbox-engine.yml"]
 permissions:
   contents: read
