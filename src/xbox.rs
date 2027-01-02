@@ -101,9 +101,10 @@ pub fn unpack(pack: &Path, to: &Path) -> Result<()> {
 /// How many times sharper than on the console.
 pub fn times(set: Option<&Set>, size: (u32, u32)) -> u32 { set.and_then(|s| s.get("old_resolution")).and_then(|v| v.parse().ok()).filter(|n| (1..=4).contains(n)).unwrap_or(size.1.div_ceil(480).clamp(1, 4)) }
 /// The settings file of the engine. It is written before every start, so nothing in it has to be changed by hand.
+/// Without VSync: Windows puts the picture on the screen, so nothing tears, and waiting for it cost a third of the speed.
 pub fn settings(set: Option<&Set>, size: (u32, u32), pads: usize) -> String {
     let get = |id: &str| set.and_then(|s| s.get(id)).map_or("", |v| v.as_str()); let times = times(set, size); let keep = get("shape") != "fill";
-    let mut s = format!("[gui]\r\nCxbxDebugMode = 0x0\r\nDataStorageToggle = 0x1\r\n[core]\r\nRevision = 9\r\nFlagsLLE = 0x0\r\nKrnlDebugMode = 0x0\r\nAllowAdminPrivilege = true\r\nLogLevel = 1\r\nLogPopupTestCase = false\r\n[video]\r\nVideoResolution = {} x {} 32bit x8r8g8b8 (60 hz)\r\nVSync = true\r\nFullScreen = false\r\nMaintainAspect = {keep}\r\nRenderResolution = {times}\r\n[audio]\r\nPCM = true\r\nXADPCM = true\r\nUnknownCodec = true\r\nMuteOnUnfocus = false\r\n[input-general]\r\nIgnoreKbMoUnfocus = true\r\n", size.0, size.1);
+    let mut s = format!("[gui]\r\nCxbxDebugMode = 0x0\r\nDataStorageToggle = 0x1\r\n[core]\r\nRevision = 9\r\nFlagsLLE = 0x0\r\nKrnlDebugMode = 0x0\r\nAllowAdminPrivilege = true\r\nLogLevel = 1\r\nLogPopupTestCase = false\r\n[video]\r\nVideoResolution = {} x {} 32bit x8r8g8b8 (60 hz)\r\nVSync = false\r\nFullScreen = false\r\nMaintainAspect = {keep}\r\nRenderResolution = {times}\r\n[audio]\r\nPCM = true\r\nXADPCM = true\r\nUnknownCodec = true\r\nMuteOnUnfocus = false\r\n[input-general]\r\nIgnoreKbMoUnfocus = true\r\n", size.0, size.1);
     for p in 0..pads.clamp(1, 4) { s += &format!("[input-port-{p}]\r\nType = 0\r\nDeviceName = Crossbar\r\nProfileName = \"\"\r\nTopSlot = -1\r\nBottomSlot = -1\r\n"); } s
 }
 pub struct Start<'a> { pub home: &'a Path, pub pack: &'a Path, pub iso: &'a Path, pub id: u32, pub name: &'a str, pub host: usize, pub size: (u32, u32), pub pads: usize, pub set: Option<&'a Set>, pub all: &'a Set, pub more: &'a [String] }

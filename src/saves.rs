@@ -38,7 +38,7 @@ impl Places {
     fn who(&self) -> u64 { self.me.file_name().and_then(|n| u64::from_str_radix(&n.to_string_lossy(), 16).ok()).unwrap_or(0) }
     fn kept(&self) -> PathBuf { self.home.join("USB backups") }
     /// Where a save of an original Xbox game belongs: to the engine that runs the game.
-    fn old_saves(&self, id: u32) -> PathBuf { let built_in = crate::xbox::all_saves(&self.home); if crate::xemu::chosen(&crate::xemu::find(&self.home), self.engines.get(&id), !crate::xbox::saves_in(&built_in, id).is_empty()) { crate::xemu::saves(&self.home) } else { built_in } }
+    fn old_saves(&self, id: u32) -> PathBuf { let built_in = crate::xbox::all_saves(&self.home); if crate::xemu::chosen(&crate::xemu::find(&self.home), id, self.engines.get(&id), !crate::xbox::saves_in(&built_in, id).is_empty()) { crate::xemu::saves(&self.home) } else { built_in } }
     /// Saves of xemu are also on its virtual hard disk.
     fn settle(&self, save: &Path) -> Result<(), Trouble> { crate::xemu::settle(&self.home, save).map_err(Trouble::Failed) }
     pub fn backups(&self) -> PathBuf { self.home.join("Save backups") }

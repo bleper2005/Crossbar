@@ -24,7 +24,9 @@ pub fn words(f: &Files) -> &'static str {
     match (&f.boot, &f.bios) { (Some(_), Some(_)) => "Found. Original Xbox games use xemu", (None, Some(_)) if f.bad => "The boot ROM was not copied right", (None, Some(_)) => "The boot ROM is missing", (Some(_), None) => "The BIOS is missing", _ => "For more original Xbox games" }
 }
 /// xemu runs a game if the files are there. A game that was already saved in the built-in engine stays there, or its saves would seem lost. The setting of the game decides over both.
-pub fn chosen(files: &Files, set: Option<&Set>, saved: bool) -> bool { files.ready() && match set.and_then(|s| s.get("old_engine")).map(String::as_str) { Some("xemu") => true, Some(_) => false, None => !saved } }
+pub fn chosen(files: &Files, id: u32, set: Option<&Set>, saved: bool) -> bool { files.ready() && match set.and_then(|s| s.get("old_engine")).map(String::as_str) { Some("xemu") => true, Some(_) => false, None => !saved && !BUILT_IN.contains(&id) } }
+/// These run better in the built-in engine. Half-Life 2: 30 FPS, and only 11 to 13 in xemu.
+const BUILT_IN: [u32; 1] = [0x45410091];
 
 const PROGRAM: &str = "xemu.exe"; const EMPTY: &str = "empty disk.qcow2"; const DISK: &str = "disk.qcow2"; pub const LOG: &str = "xemu.log";
 pub fn place(home: &Path) -> PathBuf { xbox::data(home).join("xemu") }
@@ -67,8 +69,8 @@ mod tests {
     use super::*;
     #[test] fn finds_the_system_files_by_their_content() {
         let d = std::env::temp_dir().join(format!("crossbar-xemu-{}", std::process::id())); let _ = fs::remove_dir_all(&d); let f = folder(&d); assert_eq!(find(&d), Files::default()); fs::create_dir_all(f.join("bios")).unwrap();
-        let mut b = vec![7u8; 512]; b[..2].copy_from_slice(&[0x33, 0xC0]); fs::write(f.join("a.bin"), &b).unwrap(); assert!(find(&d).bad && find(&d).boot.is_none()); b[510..].copy_from_slice(&[0x02, 0xEE]); fs::write(f.join("Ünï.bin"), &b).unwrap(); let x = find(&d); assert_eq!(x.boot, Some(f.join("Ünï.bin"))); assert!(!x.ready() && !chosen(&x, None, false) && words(&x).contains("BIOS"));
-        fs::write(f.join("bios/empty.bin"), vec![0u8; 1 << 18]).unwrap(); assert!(!find(&d).ready()); let mut b = vec![0u8; 1 << 20]; b[9] = 1; fs::write(f.join("bios/x.rom"), b).unwrap(); let x = find(&d); assert!(x.ready() && words(&x).starts_with("Found")); assert!(chosen(&x, None, false) && !chosen(&x, None, true));
-        let mut s = Set::new(); s.insert("old_engine".into(), "xemu".into()); assert!(chosen(&x, Some(&s), true)); s.insert("old_engine".into(), "built_in".into()); assert!(!chosen(&x, Some(&s), false)); s.insert("shape".into(), "fill".into()); let t = settings(Path::new("C:\\A \"b\""), &x, Some(&s), (1920, 1080), true, true); assert!(t.contains("surface_scale = 3\n") && t.contains("\"16x9\"") && t.contains("\"stretch\"") && t.contains("volume_limit = 0.0") && t.contains("Ünï.bin\"\n") && !t.contains('\\') || t.contains("\\\"b")); fs::remove_dir_all(d).unwrap();
+        let mut b = vec![7u8; 512]; b[..2].copy_from_slice(&[0x33, 0xC0]); fs::write(f.join("a.bin"), &b).unwrap(); assert!(find(&d).bad && find(&d).boot.is_none()); b[510..].copy_from_slice(&[0x02, 0xEE]); fs::write(f.join("Ünï.bin"), &b).unwrap(); let x = find(&d); assert_eq!(x.boot, Some(f.join("Ünï.bin"))); assert!(!x.ready() && !chosen(&x, 7, None, false) && words(&x).contains("BIOS"));
+        fs::write(f.join("bios/empty.bin"), vec![0u8; 1 << 18]).unwrap(); assert!(!find(&d).ready()); let mut b = vec![0u8; 1 << 20]; b[9] = 1; fs::write(f.join("bios/x.rom"), b).unwrap(); let x = find(&d); assert!(x.ready() && words(&x).starts_with("Found")); assert!(chosen(&x, 7, None, false) && !chosen(&x, 7, None, true));
+        let mut s = Set::new(); s.insert("old_engine".into(), "xemu".into()); assert!(chosen(&x, 7, Some(&s), true)); s.insert("old_engine".into(), "built_in".into()); assert!(!chosen(&x, 7, Some(&s), false)); s.insert("old_engine".into(), "xemu".into()); assert!(chosen(&x, 0x45410091, Some(&s), false) && !chosen(&x, 0x45410091, None, false)); s.insert("shape".into(), "fill".into()); let t = settings(Path::new("C:\\A \"b\""), &x, Some(&s), (1920, 1080), true, true); assert!(t.contains("surface_scale = 3\n") && t.contains("\"16x9\"") && t.contains("\"stretch\"") && t.contains("volume_limit = 0.0") && t.contains("Ünï.bin\"\n") && !t.contains('\\') || t.contains("\\\"b")); fs::remove_dir_all(d).unwrap();
     }
 }

@@ -113,7 +113,7 @@ fn start_game(cfg: &Config, iso: &Path, dir: &Path, host: usize, cheats: bool, b
 fn launch(m: &Menu, i: usize, dir: &Path, host: usize, size: (u32, u32), pads: usize) -> std::io::Result<xbox::Proc> {
     let g = &m.lib.games[i]; if !g.old { let mut more = extras(m, i); if m.live.joined && m.cfg.tuned.get(&g.file()).is_some_and(|s| s.contains_key("online")) { bridge::prepare(&m.cfg.home, &m.live); more.extend(["--local_live=true".into(), format!("--live_folder={}", bridge::folder(&m.cfg.home).display())]); } return start_game(&m.cfg, &g.iso, dir, host, m.cheats(i), &more).map(|c| xbox::Proc::new(c, false)); }
     let s = xbox::Start { home: &m.cfg.home, pack: &dir.join("engine").join(xbox::PACK), iso: &g.iso, id: g.id, name: &g.name, host, size, pads, set: m.cfg.tuned.get(&g.file()), all: &m.cfg.pad, more: &m.cfg.extra_args_xbox }; let f = xemu::find(&m.cfg.home);
-    if xemu::chosen(&f, s.set, !xbox::saves_in(&xbox::all_saves(s.home), s.id).is_empty()) { xemu::start(&s, &f).map(|c| xbox::Proc::new(c, false).patient()) } else { xbox::start(&s).map(|c| xbox::Proc::new(c, true)) }
+    if xemu::chosen(&f, s.id, s.set, !xbox::saves_in(&xbox::all_saves(s.home), s.id).is_empty()) { xemu::start(&s, &f).map(|c| xbox::Proc::new(c, false).patient()) } else { xbox::start(&s).map(|c| xbox::Proc::new(c, true)) }
 }
 /// What friends see: the game and the picture.
 fn here(m: &Menu, game: Option<usize>) -> live::Here { live::Here { playing: game.and_then(|i| m.lib.games.get(i)).map(|g| live::Playing { id: g.id, name: g.disc_name.clone() }), pic: m.cfg.pic, motto: m.cfg.motto.clone(), hidden: false } }

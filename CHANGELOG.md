@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.2.0 (January 2, 2027)
+- Half-Life 2 for the original Xbox works: a steady 30 FPS like on the console, in widescreen. It runs in the built-in engine, which Crossbar picks for it by itself, so it needs no system files. Tested with the menus, the opening and the start of the first level.
+- The built-in engine for original Xbox games is much faster. The start of Half-Life 2 went from about 20 to 30 FPS with much less work for the processor, and other games profit too.
+- Movies in original Xbox games play now. In Grand Theft Auto III, the logo at the start stood still before.
+- The clock of the built-in engine was too slow in some games, which made their movies and loading hang.
+- More original Xbox games fill a wide screen, without a squeezed picture.
+- Games that come as several programs on one disc go on correctly when one starts the next.
+
 ## 3.1.0 (January 2, 2027)
 - Your games stand on the shelves in their real boxes now, in every style that shows boxes. Crossbar gets the scans by itself, for Xbox 360 and original Xbox games. Discs that share a number, like GTA IV and Episodes from Liberty City, get their own box.
 - If you want another one, press Y on a game and choose Other Box Art. It goes through all official boxes of the game, for example from other countries.

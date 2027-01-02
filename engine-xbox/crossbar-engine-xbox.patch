@@ -34,10 +34,10 @@ index 4823deb..047703b 100644
  source_group(TREE ${CXBXR_ROOT_DIR}/src PREFIX header FILES ${HEADERS})
 diff --git a/src/common/Crossbar.cpp b/src/common/Crossbar.cpp
 new file mode 100644
-index 0000000..e217aef
+index 0000000..1da1993
 --- /dev/null
 +++ b/src/common/Crossbar.cpp
-@@ -0,0 +1,795 @@
+@@ -0,0 +1,839 @@
 +// This file belongs to the Crossbar version of Cxbx-Reloaded. See Crossbar.hpp.
 +//
 +// This program is free software; you can redistribute it and/or modify it under
@@ -702,6 +702,50 @@ index 0000000..e217aef
 +
 +bool Wide() { return wide; }
 +
++namespace {
++std::atomic<bool> draws_wide = false;
++// Code of the game can only be here.
++bool Code(uint32_t at) {
++  MEMORY_BASIC_INFORMATION info;
++  return at > 0x11000 && at < 0x4000000 &&
++         VirtualQuery(reinterpret_cast<const void*>(at - 8), &info, sizeof(info)) &&
++         info.State == MEM_COMMIT && !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
++         reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize > at + 16;
++}
++}  // namespace
++
++void AskedForScreen(const void* stack) {
++  if (!wide || draws_wide) {
++    return;
++  }
++  const auto* words = static_cast<const uint32_t*>(stack);
++  int calls = 0;
++  for (int i = 0; i < 24 && calls < 3; ++i) {
++    if (!Code(words[i])) {
++      continue;
++    }
++    const auto* next = reinterpret_cast<const uint8_t*>(words[i]);
++    if (next[-5] != 0xE8 && !(next[-6] == 0xFF && next[-5] == 0x15)) {
++      continue;
++    }
++    // The first one is the function of the Xbox library, then comes the game.
++    if (++calls == 1) {
++      continue;
++    }
++    for (int n = 0; n < 6; ++n) {
++      const uint8_t* b = next + n;
++      if ((b[0] == 0xA8 && b[1] == 1) || (b[0] == 0x24 && b[1] == 1) ||
++          (b[0] == 0x83 && (b[1] & 0xF8) == 0xE0 && b[2] == 1) ||
++          (b[0] == 0xF6 && (b[1] & 0xFC) == 0xC0 && b[2] == 1)) {
++        draws_wide = true;
++        return;
++      }
++    }
++  }
++}
++
++bool DrawsWide() { return draws_wide; }
++
 +long Volume(long volume) { return mute ? -10000 : volume; }
 +
 +void PadsStart() {
@@ -835,10 +879,10 @@ index 0000000..e217aef
 +}  // namespace crossbar
 diff --git a/src/common/Crossbar.hpp b/src/common/Crossbar.hpp
 new file mode 100644
-index 0000000..d4a3eb2
+index 0000000..54ab46c
 --- /dev/null
 +++ b/src/common/Crossbar.hpp
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,111 @@
 +// This file belongs to the Crossbar version of Cxbx-Reloaded.
 +//
 +// Crossbar starts the emulator with /host <window>. The game then draws inside
@@ -909,6 +953,10 @@ index 0000000..d4a3eb2
 +
 +// The screen is wide: games that can use all of it do so.
 +bool Wide();
++// The game asks the console for the settings of the screen. Looks at the code
++// that asked: a game that tests the bit for widescreen also draws for it.
++void AskedForScreen(const void* stack);
++bool DrawsWide();
 +
 +// The volume for DirectSound, silent with /mute.
 +long Volume(long volume);
@@ -920,6 +968,18 @@ index 0000000..d4a3eb2
 +// The buffers hold the data of an Xbox controller without the two bytes in front.
 +bool ReadPad(int port, void* input);
 +void Rumble(int port, const void* output);
++
++// Half-Life 2 writes the parts of a save in a second thread that comes first on
++// the console. Here both run side by side, and the game counted the parts
++// before they were there: such a save could not be loaded. So the search and
++// the opening of these parts wait until the writing is done.
++// True when it waited.
++bool SaveWait(const wchar_t* name);
++// A file is being written, from here to the end of the block.
++struct SaveWrite {
++  SaveWrite();
++  ~SaveWrite();
++};
 +
 +// The game on its disc picture, see CrossbarDisc.cpp. The handles are those of
 +// Windows. False (or kOther) = not a file of the disc.
@@ -936,10 +996,10 @@ index 0000000..d4a3eb2
 +}  // namespace crossbar
 diff --git a/src/common/CrossbarDisc.cpp b/src/common/CrossbarDisc.cpp
 new file mode 100644
-index 0000000..145bf6b
+index 0000000..95ebaab
 --- /dev/null
 +++ b/src/common/CrossbarDisc.cpp
-@@ -0,0 +1,531 @@
+@@ -0,0 +1,578 @@
 +// This file belongs to the Crossbar version of Cxbx-Reloaded. See Crossbar.hpp.
 +//
 +// With /iso <file> /disc <folder> the game reads its files directly from the
@@ -956,6 +1016,7 @@ index 0000000..145bf6b
 +#include <shellapi.h>
 +
 +#include <algorithm>
++#include <atomic>
 +#include <cstring>
 +#include <filesystem>
 +#include <map>
@@ -966,6 +1027,7 @@ index 0000000..145bf6b
 +#include <vector>
 +
 +#include "common/util/cliConfig.hpp"
++#include "core/kernel/init/CxbxKrnl.h"
 +
 +namespace crossbar {
 +namespace {
@@ -1419,6 +1481,51 @@ index 0000000..145bf6b
 +  return true;
 +}
 +
++namespace {
++std::atomic<int> writing = 0;
++std::atomic<uint64_t> last_write = 0;
++std::atomic<uint64_t> last_wait = 0;
++// How long nothing was written, in ms. The count of the parts while saving
++// must be right, and is rare; the parts are opened more often.
++constexpr uint64_t kQuietCount = 250;
++constexpr uint64_t kQuietOpen = 60;
++constexpr uint64_t kLongest = 2000;
++}  // namespace
++
++SaveWrite::SaveWrite() { ++writing; }
++
++SaveWrite::~SaveWrite() {
++  last_write = GetTickCount64();
++  --writing;
++}
++
++bool SaveWait(const wchar_t* name) {
++  if (!g_pCertificate || g_pCertificate->dwTitleId != 0x45410091) {
++    return false;
++  }
++  const size_t length = wcslen(name);
++  const bool part = length >= 4 && _wcsnicmp(name + length - 4, L".hl", 3) == 0;
++  const bool save = length >= 11 && _wcsicmp(name + length - 11, L"_transition") == 0;
++  if (!part && !save) {
++    return false;
++  }
++  const uint64_t quiet = wcschr(name, L'?') ? kQuietCount : kQuietOpen;
++  const uint64_t start = GetTickCount64();
++  // The game searches several folders in a row.
++  if (!writing && last_wait > last_write && start - last_wait < 20) {
++    return false;
++  }
++  while (GetTickCount64() - start < kLongest) {
++    const uint64_t now = GetTickCount64();
++    if (!writing && now - start >= quiet && now - last_write >= quiet) {
++      break;
++    }
++    Sleep(1);
++  }
++  last_wait = GetTickCount64();
++  return true;
++}
++
 +bool DiscList(HANDLE handle, const wchar_t* mask, bool again, void* data, long* status) {
 +  if (!mounted) {
 +    return false;
@@ -1502,7 +1609,7 @@ index f16217d..4c15775 100644
  	if (g_disablePopupMessages) {
  		return ret_default;
 diff --git a/src/common/Timer.cpp b/src/common/Timer.cpp
-index 5ffc121..dc4ef54 100644
+index 5ffc121..28db32f 100644
 --- a/src/common/Timer.cpp
 +++ b/src/common/Timer.cpp
 @@ -34,6 +34,7 @@
@@ -1532,22 +1639,23 @@ index 5ffc121..dc4ef54 100644
  		return pit_period;
  	}
  
-@@ -128,8 +130,12 @@ static void update_non_periodic_events()
+@@ -127,14 +129,7 @@ static void update_non_periodic_events()
+ 
  uint64_t get_now()
  {
- 	LARGE_INTEGER now;
+-	LARGE_INTEGER now;
 -	QueryPerformanceCounter(&now);
 -	uint64_t elapsed_us = now.QuadPart - last_qpc;
-+	now.QuadPart = crossbar::Clock();
-+	const uint64_t last = last_qpc;
-+	if (static_cast<uint64_t>(now.QuadPart) <= last) {
-+		return exec_time;
-+	}
-+	uint64_t elapsed_us = now.QuadPart - last;
- 	last_qpc = now.QuadPart;
- 	elapsed_us *= 1000000;
- 	elapsed_us /= HostQPCFrequency;
-@@ -159,10 +165,14 @@ xbox::void_xt NTAPI system_events(xbox::PVOID arg)
+-	last_qpc = now.QuadPart;
+-	elapsed_us *= 1000000;
+-	elapsed_us /= HostQPCFrequency;
+-	exec_time += elapsed_us;
+-	return exec_time;
++	return static_cast<uint64_t>(Timer_GetScaledPerformanceCounter(1000000));
+ }
+ 
+ static uint64_t get_next(uint64_t now)
+@@ -159,10 +154,14 @@ xbox::void_xt NTAPI system_events(xbox::PVOID arg)
  	xbox::KeRaiseIrqlToDpcLevel();
  
  	while (true) {
@@ -1563,7 +1671,7 @@ index 5ffc121..dc4ef54 100644
  			update_non_periodic_events();
  			uint64_t elapsed_us = get_now() - last_time;
  			if (elapsed_us >= nearest_next) {
-@@ -176,7 +186,7 @@ xbox::void_xt NTAPI system_events(xbox::PVOID arg)
+@@ -176,7 +175,7 @@ xbox::void_xt NTAPI system_events(xbox::PVOID arg)
  int64_t Timer_GetScaledPerformanceCounter(int64_t Period)
  {
  	LARGE_INTEGER currentQPC;
@@ -1695,6 +1803,34 @@ index 6692412..18c2d48 100644
  		g_InputDeviceManager.RemoveDevice([&Index](const auto& Device) {
  			const SdlJoystick* joystick = dynamic_cast<const SdlJoystick*>(Device);
  			return joystick && SDL_JoystickInstanceID(joystick->GetSDLJoystick()) == Index;
+diff --git a/src/common/util/cliConverter.cpp b/src/common/util/cliConverter.cpp
+index 4ecfd89..f1668df 100644
+--- a/src/common/util/cliConverter.cpp
++++ b/src/common/util/cliConverter.cpp
+@@ -42,18 +42,17 @@ std::string cliMapPairsToString(std::unordered_map<std::string, std::string>& ma
+     unordered_map_strings::iterator i = map_pairs_out.begin();
+ 
+     // If map pairs are empty, return empty string.
+-    // Or "exec" is not in first iterator by requirement, then return empty string.
+-    if (i == map_pairs_out.end() || i->first.compare(cli_config::exec)) {
++    // Or "exec" is missing, then return empty string.
++    const auto exec = map_pairs_out.find(cli_config::exec);
++    if (exec == map_pairs_out.end()) {
+         return to_string;
+     }
+ 
+-    to_string += str_quote + i->second + str_quote_space;
+-
+-    i++;
++    to_string += str_quote + exec->second + str_quote_space;
+ 
+     for (i; i != map_pairs_out.end();) {
+         // If argument 1 was input, ignore it since key is reserved from user first input.
+-        if (!i->first.compare(cli_config::arg1)) {
++        if (!i->first.compare(cli_config::arg1) || !i->first.compare(cli_config::exec)) {
+             i++;
+             continue;
+         }
 diff --git a/src/core/common/imgui/ui.cpp b/src/core/common/imgui/ui.cpp
 index 5bb2e30..4b1b8e5 100644
 --- a/src/core/common/imgui/ui.cpp
@@ -1716,7 +1852,7 @@ index 5bb2e30..4b1b8e5 100644
  }
  
 diff --git a/src/core/hle/D3D8/Direct3D9/Direct3D9.cpp b/src/core/hle/D3D8/Direct3D9/Direct3D9.cpp
-index 9e76e1d..afce86b 100644
+index 9e76e1d..950fe99 100644
 --- a/src/core/hle/D3D8/Direct3D9/Direct3D9.cpp
 +++ b/src/core/hle/D3D8/Direct3D9/Direct3D9.cpp
 @@ -87,6 +87,7 @@
@@ -1738,6 +1874,20 @@ index 9e76e1d..afce86b 100644
  	g_renderbase = std::unique_ptr<RenderBase>(new RenderBase());
  	g_renderbase->Initialize();
  
+@@ -1151,10 +1154,10 @@ bool HostResourceRequiresUpdate(resource_key_t key, xbox::X_D3DResource* pXboxRe
+ 		}
+ 		
+ 		it->second.forceRehash = false;
+-	}
+ 
+-	// Update the next hash time based on the hash lifetime
+-	it->second.nextHashTime = now + it->second.hashLifeTime;
++		// Update the next hash time based on the hash lifetime
++		it->second.nextHashTime = now + it->second.hashLifeTime;
++	}
+ 
+ 	return modified;
+ }
 @@ -1526,7 +1529,7 @@ static DWORD WINAPI EmuRenderWindow(LPVOID lpParam)
      // create the window
      {
@@ -1791,6 +1941,15 @@ index 9e76e1d..afce86b 100644
  	const LRESULT imguiResult = ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
  	if (imguiResult != 0) return imguiResult;
  
+@@ -2778,7 +2792,7 @@ void SetAspectRatioScale(const xbox::X_D3DPRESENT_PARAMETERS* pPresentationParam
+     g_AspectRatioScaleWidth = pPresentationParameters->BackBufferWidth;
+     g_AspectRatioScaleHeight = pPresentationParameters->BackBufferHeight;
+ 
+-    if (pPresentationParameters->Flags & X_D3DPRESENTFLAG_WIDESCREEN &&
++    if ((pPresentationParameters->Flags & X_D3DPRESENTFLAG_WIDESCREEN || crossbar::DrawsWide()) &&
+         pPresentationParameters->BackBufferHeight < 720) {
+         // Lie and pretend we are 1280x720, this works because this ratio is only used in calculations
+         // and not used as actual raw input values
 @@ -3928,6 +3942,8 @@ xbox::void_xt WINAPI xbox::EMUPATCH(D3DDevice_SetGammaRamp)
  		LOG_FUNC_ARG(pRamp)
  		LOG_FUNC_END;
@@ -1800,7 +1959,26 @@ index 9e76e1d..afce86b 100644
      // remove D3DSGR_IMMEDIATE
      DWORD dwPCFlags = dwFlags & (~0x00000002);
      D3DGAMMARAMP PCRamp;
-@@ -5470,6 +5486,19 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
+@@ -5434,6 +5450,18 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
+         const D3DTEXTUREFILTERTYPE LoadSurfaceFilter = D3DTEXF_LINEAR;
+         const DWORD LoadOverlayFilter = D3DX_DEFAULT;
+ 
++        // The game may ask for the shape of the screen after it has set up the picture
++        static bool bDrawsWide = false;
++        if (!bDrawsWide && crossbar::DrawsWide()) {
++            bDrawsWide = true;
++            if (g_AspectRatioScaleHeight < 720) {
++                xbox::X_D3DPRESENT_PARAMETERS parameters = {};
++                parameters.BackBufferWidth = g_AspectRatioScaleWidth;
++                parameters.BackBufferHeight = g_AspectRatioScaleHeight;
++                SetAspectRatioScale(&parameters);
++            }
++        }
++
+         // Use backbuffer width/height since that may differ from the Window size
+         const auto width = g_XBVideo.bMaintainAspect ? g_AspectRatioScaleWidth * g_AspectRatioScale : g_HostBackBufferDesc.Width;
+         const auto height = g_XBVideo.bMaintainAspect ? g_AspectRatioScaleHeight * g_AspectRatioScale : g_HostBackBufferDesc.Height;
+@@ -5470,6 +5498,19 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
  			if (hRet != D3D_OK) {
  				EmuLog(LOG_LEVEL::WARNING, "Couldn't blit Xbox BackBuffer to host BackBuffer : %X", hRet);
  			}
@@ -1820,7 +1998,7 @@ index 9e76e1d..afce86b 100644
  		}
  
  		// Is there an overlay to be presented too?
-@@ -5639,10 +5668,22 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
+@@ -5639,10 +5680,22 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
              }
  		}
  
@@ -1843,7 +2021,7 @@ index 9e76e1d..afce86b 100644
  		pCurrentHostBackBuffer->Release();
  	}
  
-@@ -5654,6 +5695,9 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
+@@ -5654,6 +5707,9 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
  	}
  	DEBUG_D3DRESULT(hRet, "g_pD3DDevice->Present");
  
@@ -1853,7 +2031,7 @@ index 9e76e1d..afce86b 100644
  	hRet = g_pD3DDevice->BeginScene();
  
      // RenderStates need reapplying each frame, but can be re-used between draw calls
-@@ -5693,9 +5737,14 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
+@@ -5693,9 +5749,14 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
          auto targetDuration = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(frameMs));
          auto targetTimestamp = frameStartTime + targetDuration;
          SleepPrecise(targetTimestamp);
@@ -1870,7 +2048,7 @@ index 9e76e1d..afce86b 100644
  
  	g_renderbase->UpdateFPSCounter();
  
-@@ -7958,6 +8007,23 @@ IDirect3DBaseTexture* CxbxConvertXboxSurfaceToHostTexture(xbox::X_D3DBaseTexture
+@@ -7958,6 +8019,23 @@ IDirect3DBaseTexture* CxbxConvertXboxSurfaceToHostTexture(xbox::X_D3DBaseTexture
  	return pNewHostBaseTexture;
  }
  
@@ -1894,7 +2072,16 @@ index 9e76e1d..afce86b 100644
  void CxbxUpdateHostTextures()
  {
  	PERF_SCOPE(PERF_CAT_UPDATE_TEXTURES);
-@@ -7983,9 +8049,25 @@ void CxbxUpdateHostTextures()
+@@ -7977,15 +8055,33 @@ void CxbxUpdateHostTextures()
+ 		// Fast path: if the Xbox texture pointer AND data address haven't changed, skip all work.
+ 		// We check Data too because SwitchTexture reuses the same pointer with different Data.
+ 		xbox::addr_xt xboxData = (pXboxBaseTexture != xbox::zeroptr) ? pXboxBaseTexture->Data : 0;
+-		if (pXboxBaseTexture == s_lastXboxTexture[stage] && xboxData == s_lastXboxTextureData[stage]) {
++		static xbox::dword_xt s_lastSwap[xbox::X_D3DTS_STAGECOUNT] = {};
++		if (pXboxBaseTexture == s_lastXboxTexture[stage] && xboxData == s_lastXboxTextureData[stage] && s_lastSwap[stage] == g_Xbox_SwapData.Swap) {
+ 			continue;
+ 		}
++		s_lastSwap[stage] = g_Xbox_SwapData.Swap;
  
  		IDirect3DBaseTexture* pHostBaseTexture = nullptr;
  		bool bNeedRelease = false;
@@ -1921,7 +2108,7 @@ index 9e76e1d..afce86b 100644
  			case X_D3DCOMMON_TYPE_TEXTURE:
  				pHostBaseTexture = GetHostBaseTexture(pXboxBaseTexture, /*D3DUsage=*/0, stage);
  				break;
-@@ -8015,7 +8097,7 @@ void CxbxUpdateHostTextures()
+@@ -8015,7 +8111,7 @@ void CxbxUpdateHostTextures()
  		HRESULT hRet = g_pD3DDevice->SetTexture(stage, pHostBaseTexture);
  		DEBUG_D3DRESULT(hRet, "g_pD3DDevice->SetTexture");
  		s_lastHostTexture[stage] = pHostBaseTexture;
@@ -1931,10 +2118,10 @@ index 9e76e1d..afce86b 100644
  
  		if (bNeedRelease) {
 diff --git a/src/core/hle/DSOUND/DirectSound/DirectSound.cpp b/src/core/hle/DSOUND/DirectSound/DirectSound.cpp
-index dd6d68b..7ee36ad 100644
+index dd6d68b..aa80294 100644
 --- a/src/core/hle/DSOUND/DirectSound/DirectSound.cpp
 +++ b/src/core/hle/DSOUND/DirectSound/DirectSound.cpp
-@@ -502,6 +502,37 @@ void dsound_worker()
+@@ -502,9 +502,40 @@ void dsound_worker()
  	}
  }
  
@@ -1971,7 +2158,11 @@ index dd6d68b..7ee36ad 100644
 +
  uint64_t dsound_next(uint64_t now)
  {
-     constexpr uint64_t dsound_period = 300 * 1000;
+-    constexpr uint64_t dsound_period = 300 * 1000;
++    constexpr uint64_t dsound_period = 2 * 1000;
+     uint64_t next = dsound_last + dsound_period;
+ 
+     if (now >= next) {
 diff --git a/src/core/hle/DSOUND/DirectSound/DirectSoundInline.hpp b/src/core/hle/DSOUND/DirectSound/DirectSoundInline.hpp
 index 1371749..e5d5570 100644
 --- a/src/core/hle/DSOUND/DirectSound/DirectSoundInline.hpp
@@ -2002,6 +2193,26 @@ index 1371749..e5d5570 100644
  }
  
  //TODO: RadWolfie - Need to implement DirectSoundBuffer create support. Or not able to do so due to all three classes function differently.
+diff --git a/src/core/hle/DSOUND/DirectSound/DirectSoundStream.cpp b/src/core/hle/DSOUND/DirectSound/DirectSoundStream.cpp
+index 402e6d2..a935285 100644
+--- a/src/core/hle/DSOUND/DirectSound/DirectSoundStream.cpp
++++ b/src/core/hle/DSOUND/DirectSound/DirectSoundStream.cpp
+@@ -143,7 +143,14 @@ void DirectSoundDoWork_Stream(xbox::LARGE_INTEGER& time)
+             }
+             DSStream_Packet_Flush(pThis);
+         } else {
+-            DSStream_Packet_Process(pThis);
++            // Crossbar: several short packets may be over by now.
++            for (int i = 0; i < 16; i++) {
++                const size_t packets = pThis->Host_BufferPacketArray.size();
++                DSStream_Packet_Process(pThis);
++                if (pThis->Host_BufferPacketArray.empty() || pThis->Host_BufferPacketArray.size() >= packets) {
++                    break;
++                }
++            }
+         }
+     }
+ }
 diff --git a/src/core/kernel/exports/EmuKrnlAv.cpp b/src/core/kernel/exports/EmuKrnlAv.cpp
 index adaa1f2..0d09171 100644
 --- a/src/core/kernel/exports/EmuKrnlAv.cpp
@@ -2023,8 +2234,31 @@ index adaa1f2..0d09171 100644
  	if (Mode == AV_MODE_OFF) {
  		Mode = AV_MODE_640x480_TO_NTSC_M_YC	| AV_MODE_FLAGS_DACA_DISABLE | AV_MODE_FLAGS_DACB_DISABLE
  			| AV_MODE_FLAGS_DACC_DISABLE | AV_MODE_FLAGS_DACD_DISABLE;
+diff --git a/src/core/kernel/exports/EmuKrnlEx.cpp b/src/core/kernel/exports/EmuKrnlEx.cpp
+index f1ce7fa..55e455b 100644
+--- a/src/core/kernel/exports/EmuKrnlEx.cpp
++++ b/src/core/kernel/exports/EmuKrnlEx.cpp
+@@ -48,6 +48,7 @@ namespace NtDll
+ #include <atomic> // for std::atomic
+ #pragma warning(disable:4005) // Ignore redefined status values
+ #include <ntstatus.h> // For X_STATUS_BUFFER_TOO_SMALL
++#include "common/Crossbar.hpp"
+ #pragma warning(default:4005)
+ 
+ static CRITICAL_SECTION eeprom_crit_section;
+@@ -414,6 +415,10 @@ XBSYSAPI EXPORTNUM(24) xbox::ntstatus_xt NTAPI xbox::ExQueryNonVolatileSetting
+ 	int result_length;
+ 	xbox::XC_VALUE_INDEX index = (XC_VALUE_INDEX)ValueIndex;
+ 
++	if (index == XC_VIDEO) {
++		crossbar::AskedForScreen(_AddressOfReturnAddress());
++	}
++
+ 	// handle eeprom read
+ 	if (index == XC_FACTORY_GAME_REGION) {
+ 		value_addr = &XboxFactoryGameRegion;
 diff --git a/src/core/kernel/exports/EmuKrnlIo.cpp b/src/core/kernel/exports/EmuKrnlIo.cpp
-index d67a4d7..55bb66e 100644
+index d67a4d7..26c2576 100644
 --- a/src/core/kernel/exports/EmuKrnlIo.cpp
 +++ b/src/core/kernel/exports/EmuKrnlIo.cpp
 @@ -39,6 +39,7 @@
@@ -2035,10 +2269,17 @@ index d67a4d7..55bb66e 100644
  
  static void IopClearStackLocation(IN xbox::PIO_STACK_LOCATION IoStackLocation)
  {
-@@ -1046,6 +1047,12 @@ xbox::ntstatus_xt NTAPI xbox::IopParseDevice(
+@@ -1046,6 +1047,19 @@ xbox::ntstatus_xt NTAPI xbox::IopParseDevice(
  	nativeObjectAttributes.NtObjAttrPtr = &nativeObjectAttributes.NtObjAttr;
  
  	NtDll::IO_STATUS_BLOCK HostIoStatusBlock;
++	std::optional<crossbar::SaveWrite> Writing;
++	if (OpenPacket->DesiredAccess & FILE_WRITE_DATA) {
++		Writing.emplace();
++	}
++	else {
++		crossbar::SaveWait(RelativeHostPath.c_str());
++	}
 +	long DiscStatus;
 +	if (crossbar::DiscOpen(RootDirectory, RelativeHostPath, OpenPacket->CreateOptions, OpenPacket->Disposition, &FileHandle, &DiscStatus)) {
 +		result = DiscStatus;
@@ -2048,7 +2289,7 @@ index d67a4d7..55bb66e 100644
  	// redirect to NtCreateFile
  	result = NtDll::NtCreateFile(
  		&FileHandle,
-@@ -1246,6 +1253,10 @@ xbox::ntstatus_xt IopQueryDeviceInformation
+@@ -1246,6 +1260,10 @@ xbox::ntstatus_xt IopQueryDeviceInformation
  			nativeObjectAttributes.NtObjAttrPtr,
  			&nativeNetOpenInfo);
  
@@ -2060,7 +2301,7 @@ index d67a4d7..55bb66e 100644
  		NTToXboxFileInformation(&nativeNetOpenInfo, FileInformation, FileNetworkOpenInformation, sizeof(xbox::FILE_NETWORK_OPEN_INFORMATION));
  
 diff --git a/src/core/kernel/exports/EmuKrnlNt.cpp b/src/core/kernel/exports/EmuKrnlNt.cpp
-index 30ace2c..2f9a8ff 100644
+index 30ace2c..c90692b 100644
 --- a/src/core/kernel/exports/EmuKrnlNt.cpp
 +++ b/src/core/kernel/exports/EmuKrnlNt.cpp
 @@ -59,6 +59,7 @@ namespace NtDll
@@ -2071,7 +2312,13 @@ index 30ace2c..2f9a8ff 100644
  
  // Prevent setting the system time from multiple threads at the same time
  xbox::RTL_CRITICAL_SECTION xbox::NtSystemTimeCritSec;
-@@ -1273,6 +1274,15 @@ XBSYSAPI EXPORTNUM(207) xbox::ntstatus_xt NTAPI xbox::NtQueryDirectoryFile
+@@ -1268,11 +1269,21 @@ XBSYSAPI EXPORTNUM(207) xbox::ntstatus_xt NTAPI xbox::NtQueryDirectoryFile
+ 	wchar_t *wcstr = NtFileDirInfo->FileName;
+ 	char    *mbstr = FileInformation->FileName;
+ 
++	crossbar::SaveWait(wszObjectName);
+ 	// Go, query that directory :
+ 	do
  	{
  		ZeroMemory(wcstr, MAX_PATH * sizeof(wchar_t));
  
@@ -2087,7 +2334,7 @@ index 30ace2c..2f9a8ff 100644
  		ret = NtDll::NtQueryDirectoryFile(
  			*nFileHandle,
  			Event, 
-@@ -1472,6 +1482,10 @@ XBSYSAPI EXPORTNUM(211) xbox::ntstatus_xt NTAPI xbox::NtQueryInformationFile
+@@ -1472,6 +1483,10 @@ XBSYSAPI EXPORTNUM(211) xbox::ntstatus_xt NTAPI xbox::NtQueryInformationFile
  			bufferSize,
  			(NtDll::FILE_INFORMATION_CLASS)FileInformationClass);
  
@@ -2098,7 +2345,7 @@ index 30ace2c..2f9a8ff 100644
  		// Buffer is too small; make a larger one
  		if (result == X_STATUS_BUFFER_OVERFLOW)
  		{
-@@ -1989,6 +2003,15 @@ XBSYSAPI EXPORTNUM(219) xbox::ntstatus_xt NTAPI xbox::NtReadFile
+@@ -1989,6 +2004,15 @@ XBSYSAPI EXPORTNUM(219) xbox::ntstatus_xt NTAPI xbox::NtReadFile
  	// TODO: Start irp work here...
  
  	if (const auto& nFileHandle = GetObjectNativeHandle(FileObject)) {
@@ -2114,7 +2361,7 @@ index 30ace2c..2f9a8ff 100644
  		result = NtDll::NtReadFile(
  			*nFileHandle,
  			Event,
-@@ -1996,8 +2019,8 @@ XBSYSAPI EXPORTNUM(219) xbox::ntstatus_xt NTAPI xbox::NtReadFile
+@@ -1996,8 +2020,8 @@ XBSYSAPI EXPORTNUM(219) xbox::ntstatus_xt NTAPI xbox::NtReadFile
  			ApcContext,
  			IoStatusBlock,
  			Buffer,
@@ -2125,7 +2372,7 @@ index 30ace2c..2f9a8ff 100644
  			/*Key=*/nullptr);
  
  		if (FAILED(result)) {
-@@ -2389,6 +2412,12 @@ XBSYSAPI EXPORTNUM(226) xbox::ntstatus_xt NTAPI xbox::NtSetInformationFile
+@@ -2389,6 +2413,12 @@ XBSYSAPI EXPORTNUM(226) xbox::ntstatus_xt NTAPI xbox::NtSetInformationFile
  
  	if (X_NT_SUCCESS(result)) {
  		const auto& ntHandleSource = GetObjectNativeHandle<false>(FileObjectSource);
@@ -2138,6 +2385,14 @@ index 30ace2c..2f9a8ff 100644
  		result = NtDll::NtSetInformationFile(
  			*ntHandleSource,
  			IoStatusBlock,
+@@ -2817,6 +2847,7 @@ XBSYSAPI EXPORTNUM(236) xbox::ntstatus_xt NTAPI xbox::NtWriteFile
+ 	// TODO: Do irp work here...
+ 
+ 	if (const auto& nFileHandle = GetObjectNativeHandle(FileObject)) {
++		crossbar::SaveWrite Writing;
+ 		result = NtDll::NtWriteFile(
+ 			*nFileHandle,
+ 			Event,
 diff --git a/src/core/kernel/init/CxbxKrnl.cpp b/src/core/kernel/init/CxbxKrnl.cpp
 index 747b334..70426aa 100644
 --- a/src/core/kernel/init/CxbxKrnl.cpp
@@ -2234,6 +2489,104 @@ index e2446f0..6c545ef 100644
  		NtDll::NtClose(it1->second.handle);
  		StrHashDereference(it1->second.StrHash);
  		[[maybe_unused]] auto ret = g_RegisteredObjects.erase(xobject);
+diff --git a/src/devices/video/EmuNV2A_PFIFO.cpp b/src/devices/video/EmuNV2A_PFIFO.cpp
+index ac7044e..e1bd626 100644
+--- a/src/devices/video/EmuNV2A_PFIFO.cpp
++++ b/src/devices/video/EmuNV2A_PFIFO.cpp
+@@ -100,6 +100,9 @@ DEVICE_WRITE32(PFIFO)
+ 	DEVICE_WRITE32_END(PFIFO);
+ }
+ 
++// One thread takes the commands from the memory and also carries them out.
++static bool pfifo_alone(const NV2AState *d) { return !d->pgraph.opengl_enabled; }
++
+ static void pfifo_run_puller(NV2AState *d)
+ {
+     uint32_t *pull0 = &d->pfifo.regs[NV_PFIFO_CACHE1_PULL0];
+@@ -141,7 +144,7 @@ static void pfifo_run_puller(NV2AState *d)
+             // unset high mark
+             *status &= ~NV_PFIFO_CACHE1_STATUS_HIGH_MARK;
+             // signal pusher
+-            qemu_cond_signal(&d->pfifo.pusher_cond);            
++            if (!pfifo_alone(d)) qemu_cond_signal(&d->pfifo.pusher_cond);
+         }
+ 
+ 
+@@ -225,7 +228,7 @@ int pfifo_puller_thread(NV2AState *d)
+ 
+     qemu_mutex_lock(&d->pfifo.pfifo_lock);
+     while (true) {
+-        pfifo_run_puller(d);
++        if (!pfifo_alone(d)) pfifo_run_puller(d);
+         qemu_cond_wait(&d->pfifo.puller_cond, &d->pfifo.pfifo_lock);
+ 
+         if (d->exiting) {
+@@ -239,6 +242,18 @@ int pfifo_puller_thread(NV2AState *d)
+ 	return NULL;
+ }
+ 
++// Nothing when this place is outside of the memory. Asking Windows before each read would be much slower.
++static bool pfifo_read(const uint8_t *at, uint32_t *word)
++{
++    __try {
++        *word = ldl_le_p(reinterpret_cast<const uint32_t*>(at));
++        return true;
++    }
++    __except (EXCEPTION_EXECUTE_HANDLER) {
++        return false;
++    }
++}
++
+ static void pfifo_run_pusher(NV2AState *d)
+ {
+     uint32_t *push0 = &d->pfifo.regs[NV_PFIFO_CACHE1_PUSH0];
+@@ -297,7 +312,15 @@ static void pfifo_run_pusher(NV2AState *d)
+             break;
+         }
+ 
+-        uint32_t word = ldl_le_p((uint32_t*)(dma + dma_get_v));
++        uint32_t word;
++        if (!pfifo_read(dma + dma_get_v, &word)) {
++            // Go on at the end of the list.
++            *dma_get = dma_put_v;
++            *dma_subroutine = 0;
++            SET_MASK(*dma_state, NV_PFIFO_CACHE1_DMA_STATE_METHOD_COUNT, 0);
++            break;
++        }
++
+         dma_get_v += 4;
+ 
+         uint32_t method_type =
+@@ -345,7 +368,7 @@ static void pfifo_run_pusher(NV2AState *d)
+                 // unset low mark
+                 *status &= ~NV_PFIFO_CACHE1_STATUS_LOW_MARK;
+                 // signal puller
+-                qemu_cond_signal(&d->pfifo.puller_cond);
++                if (!pfifo_alone(d)) qemu_cond_signal(&d->pfifo.puller_cond);
+             }
+ 
+             if (method_type == NV_PFIFO_CACHE1_DMA_STATE_METHOD_TYPE_INC) {
+@@ -458,7 +481,19 @@ int pfifo_pusher_thread(NV2AState *d)
+ 
+     qemu_mutex_lock(&d->pfifo.pfifo_lock);
+     while (true) {
+-        pfifo_run_pusher(d);
++        if (pfifo_alone(d)) {
++            const uint32_t *status = &d->pfifo.regs[NV_PFIFO_CACHE1_STATUS];
++            bool full;
++            do {
++                pfifo_run_pusher(d);
++                full = (*status & NV_PFIFO_CACHE1_STATUS_HIGH_MARK) != 0;
++                pfifo_run_puller(d);
++                // Go on when the pusher only stopped because there was no room, and now there is some.
++            } while (full && !(*status & NV_PFIFO_CACHE1_STATUS_HIGH_MARK) && !d->exiting);
++        }
++        else {
++            pfifo_run_pusher(d);
++        }
+         qemu_cond_wait(&d->pfifo.pusher_cond, &d->pfifo.pfifo_lock);
+ 
+         if (d->exiting) {
 diff --git a/src/emulator/cxbxr-emu.cpp b/src/emulator/cxbxr-emu.cpp
 index 3285b63..2ce4f72 100644
 --- a/src/emulator/cxbxr-emu.cpp

@@ -14,7 +14,13 @@ What the patch changes:
 - Uses the brightness a game asks for
 - Games can use the picture on the TV as a texture (the motion trails and colors of Grand Theft Auto III)
 - No line of old picture at the top and left edge in higher resolutions
-- Widescreen for games that can do it (`/wide`), from the first start
+- Widescreen for games that can do it (`/wide`), from the first start, also if they do not tell the graphics card about it
+- The clock keeps its exact speed. Every look at it lost a part of a microsecond, which made it run at a sixth of its speed in the launcher of Half-Life 2.
+- One thread works through the list of graphics commands, which is much faster, and a list that leads out of the memory does not crash the game
+- A texture that stays in use is looked at once in every picture, so movies do not stand still
+- Sound packets are checked every 2 ms instead of every 300 ms
+- A game can start another program of its disc with all options
+- The parts of a save of Half-Life 2 are counted when they are written, so the save can be loaded
 - Folders can have letters of every language
 
 ## Build
