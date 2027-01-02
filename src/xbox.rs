@@ -77,27 +77,31 @@ pub fn unpack(pack: &Path, to: &Path) -> Result<()> {
     }
     fs::write(mark, sum)
 }
+/// How many times sharper than on the console.
+pub fn times(set: Option<&Set>, size: (u32, u32)) -> u32 { set.and_then(|s| s.get("old_resolution")).and_then(|v| v.parse().ok()).filter(|n| (1..=4).contains(n)).unwrap_or(size.1.div_ceil(480).clamp(1, 4)) }
 /// The settings file of the engine. It is written before every start, so nothing in it has to be changed by hand.
 pub fn settings(set: Option<&Set>, size: (u32, u32), pads: usize) -> String {
-    let get = |id: &str| set.and_then(|s| s.get(id)).map_or("", |v| v.as_str()); let times = get("old_resolution").parse::<u32>().ok().filter(|n| (1..=4).contains(n)).unwrap_or(size.1.div_ceil(480).clamp(1, 4)); let keep = get("shape") != "fill";
+    let get = |id: &str| set.and_then(|s| s.get(id)).map_or("", |v| v.as_str()); let times = times(set, size); let keep = get("shape") != "fill";
     let mut s = format!("[gui]\r\nCxbxDebugMode = 0x0\r\nDataStorageToggle = 0x1\r\n[core]\r\nRevision = 9\r\nFlagsLLE = 0x0\r\nKrnlDebugMode = 0x0\r\nAllowAdminPrivilege = true\r\nLogLevel = 1\r\nLogPopupTestCase = false\r\n[video]\r\nVideoResolution = {} x {} 32bit x8r8g8b8 (60 hz)\r\nVSync = true\r\nFullScreen = false\r\nMaintainAspect = {keep}\r\nRenderResolution = {times}\r\n[audio]\r\nPCM = true\r\nXADPCM = true\r\nUnknownCodec = true\r\nMuteOnUnfocus = false\r\n[input-general]\r\nIgnoreKbMoUnfocus = true\r\n", size.0, size.1);
     for p in 0..pads.clamp(1, 4) { s += &format!("[input-port-{p}]\r\nType = 0\r\nDeviceName = Crossbar\r\nProfileName = \"\"\r\nTopSlot = -1\r\nBottomSlot = -1\r\n"); } s
 }
 pub struct Start<'a> { pub home: &'a Path, pub pack: &'a Path, pub iso: &'a Path, pub id: u32, pub name: &'a str, pub host: usize, pub size: (u32, u32), pub pads: usize, pub set: Option<&'a Set>, pub all: &'a Set, pub more: &'a [String] }
+/// Nothing of the last start may be taken for something of this one.
+pub fn fresh(s: &Start, d: &Path, xemu: bool) -> Result<()> { for n in [SAY, LOG] { let _ = fs::remove_file(d.join(n)); } let _ = fs::remove_file(held(s.home)); fs::create_dir_all(d.join(PICTURES))?; fs::write(d.join(LAST), format!("{:08X}{}", s.id, if xemu { " xemu" } else { "" })) }
 pub fn start(s: &Start) -> Result<Child> {
     let d = std::path::absolute(data(s.home))?; unpack(s.pack, &d)?; fs::write(d.join("settings.ini"), settings(s.set, s.size, s.pads))?;
-    for n in [SAY, LOG] { let _ = fs::remove_file(d.join(n)); } let _ = fs::remove_file(held(s.home)); fs::create_dir_all(d.join(PICTURES))?; fs::write(d.join(LAST), format!("{:08X}", s.id))?;
+    fresh(s, &d, false)?;
     // short names, because the engine starts in its own folder and does not know the letters of every language
     let disc = format!("disc\\{:08X}", s.id); let mut c = Command::new(d.join(PROGRAM)); c.current_dir(&d).args(["/load", &format!("{disc}\\default.xbe"), "/iso"]).arg(std::path::absolute(s.iso)?).args(["/disc", &disc, "/host", &s.host.to_string(), "/say", SAY, "/pictures", PICTURES, "/dm", "2", "/df", LOG]);
     let name: String = s.name.chars().filter(|c| c.is_ascii() && *c != '"' && !c.is_control()).collect(); c.args(["/name", if name.trim().is_empty() { "Game" } else { name.trim() }]);
     if s.set.and_then(|s| s.get("old_wide")).is_none() && s.size.0 * 3 > s.size.1 * 4 { c.arg("/wide"); } if let Some(p) = tune::pad_argument(s.set, s.all) { c.args(["/pad", p.trim_start_matches("--pad_setup=")]); }
     c.args(s.more).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().inspect(crate::tie)
 }
-const SAY: &str = "messages.txt"; const LOG: &str = "log.txt"; const LAST: &str = "last.txt"; const PICTURES: &str = "picture";
+pub const SAY: &str = "messages.txt"; const LOG: &str = "log.txt"; const LAST: &str = "last.txt"; pub const PICTURES: &str = "picture";
 /// What the engine had to say, in words for the person who plays.
 pub fn said(home: &Path) -> Option<String> { let t = fs::read(data(home).join(SAY)).ok()?; let t = String::from_utf8_lossy(&t); t.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(str::to_string) }
 /// The log of the last start, if it was this game.
-pub fn log(home: &Path, id: u32) -> Option<String> { let d = data(home); if fs::read_to_string(d.join(LAST)).ok()? != format!("{id:08X}") { return None; } let b = fs::read(d.join(LOG)).ok()?; Some(format!("{}\n{}", fs::read(d.join(SAY)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(), String::from_utf8_lossy(&b))) }
+pub fn log(home: &Path, id: u32) -> Option<String> { let d = data(home); let last = fs::read_to_string(d.join(LAST)).ok()?; let (n, xemu) = last.strip_suffix(" xemu").map_or((last.as_str(), false), |n| (n, true)); if n != format!("{id:08X}") { return None; } let b = fs::read(if xemu { crate::xemu::place(home).join(crate::xemu::LOG) } else { d.join(LOG) }).ok()?; Some(format!("{}\n{}", fs::read(d.join(SAY)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(), String::from_utf8_lossy(&b))) }
 /// The engine puts the last picture here when the game is held.
 pub fn held(home: &Path) -> PathBuf { data(home).join(PICTURES).join("0.bmp") }
 /// Waits a moment for that picture.

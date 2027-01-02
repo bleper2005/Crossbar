@@ -1,0 +1,58 @@
+//! Original Xbox games with xemu: a second engine that runs more games. It imitates the whole console, so it needs two files of a real one.
+//! They are never part of Crossbar: whoever has them puts copies into the folder "Xbox system files". Without them the built-in engine runs the games.
+use crate::{tune::{self, Set}, xbox};
+use std::{fs, io::{Error, Result}, path::{Path, PathBuf}, process::{Child, Command, Stdio}};
+
+pub fn folder(home: &Path) -> PathBuf { home.join("Xbox system files") }
+/// The two files, found by what is in them, so their names don't matter.
+#[derive(Default, Debug, PartialEq)]
+pub struct Files { pub boot: Option<PathBuf>, pub bios: Option<PathBuf>, /** a boot ROM with the well-known reading error */ pub bad: bool }
+impl Files { pub fn ready(&self) -> bool { self.boot.is_some() && self.bios.is_some() } }
+pub fn find(home: &Path) -> Files {
+    let mut all: Vec<PathBuf> = vec![]; let mut todo = vec![(folder(home), 0)];
+    while let Some((d, deep)) = todo.pop() { for e in fs::read_dir(d).into_iter().flatten().flatten().take(200) { let p = e.path(); if p.is_dir() { if deep < 2 { todo.push((p, deep + 1)); } } else { all.push(p); } } } all.sort();
+    let mut f = Files::default();
+    for p in all {
+        let Ok(size) = fs::metadata(&p).map(|m| m.len()) else { continue };
+        if size == 512 { let Ok(b) = fs::read(&p) else { continue }; if b.starts_with(&[0x33, 0xC0]) { if b.ends_with(&[0x02, 0xEE]) { f.boot.get_or_insert(p); } else { f.bad = true; } } }
+        else if [1 << 18, 1 << 19, 1 << 20].contains(&size) && f.bios.is_none() { let Ok(b) = fs::read(&p) else { continue }; if b.iter().any(|x| *x != b[0]) { f.bios = Some(p); } }
+    }
+    f
+}
+/// For the settings: what is there and what it means.
+pub fn words(f: &Files) -> &'static str {
+    match (&f.boot, &f.bios) { (Some(_), Some(_)) => "Found. Original Xbox games use xemu", (None, Some(_)) if f.bad => "The boot ROM was not copied right", (None, Some(_)) => "The boot ROM is missing", (Some(_), None) => "The BIOS is missing", _ => "For more original Xbox games" }
+}
+/// xemu runs a game if the files are there, unless the game is set to the built-in engine.
+pub fn chosen(files: &Files, set: Option<&Set>) -> bool { files.ready() && set.and_then(|s| s.get("old_engine")).is_none_or(|v| v != "built_in") }
+
+const PROGRAM: &str = "xemu.exe"; const EMPTY: &str = "empty disk.qcow2"; const DISK: &str = "disk.qcow2"; pub const LOG: &str = "xemu.log";
+pub fn place(home: &Path) -> PathBuf { xbox::data(home).join("xemu") }
+fn text(p: &Path) -> String { format!("\"{}\"", p.to_string_lossy().replace('\\', "/").replace('"', "\\\"")) }
+/// The settings file. It is written before every start, so nothing in it has to be changed by hand.
+pub fn settings(d: &Path, files: &Files, set: Option<&Set>, size: (u32, u32), mute: bool) -> String {
+    let none = PathBuf::new(); let fill = set.and_then(|s| s.get("shape")).is_some_and(|v| v == "fill");
+    format!("[general]\nshow_welcome = false\nskip_boot_anim = true\n[general.updates]\ncheck = false\n[input]\nauto_bind = true\nbackground_input_capture = true\n[display]\nrenderer = \"OPENGL\"\nsetup_nvidia_profile = false\n[display.quality]\nsurface_scale = {}\n[display.window]\nvsync = true\n[display.ui]\nfit = \"{}\"\nshow_menubar = false\nshow_notifications = false\n[audio]\nvolume_limit = {}\n[sys.files]\nbootrom_path = {}\nflashrom_path = {}\neeprom_path = {}\nhdd_path = {}\n",
+        xbox::times(set, size), if fill { "stretch" } else { "scale" }, if mute { "0.0" } else { "1.0" }, text(files.boot.as_ref().unwrap_or(&none)), text(files.bios.as_ref().unwrap_or(&none)), text(&d.join("console.bin")), text(&d.join(DISK)))
+}
+pub fn start(s: &xbox::Start, files: &Files) -> Result<Child> {
+    let data = std::path::absolute(xbox::data(s.home))?; xbox::unpack(s.pack, &data)?; let d = data.join("xemu"); if !d.join(PROGRAM).is_file() { return Err(Error::other("the part for original Xbox games is missing. Choose Check for Updates in the settings to get it")); }
+    // the hard disk of the console, with its saves. It starts small and grows.
+    if !d.join(DISK).is_file() { let p = d.join("disk.new"); fs::copy(d.join(EMPTY), &p)?; fs::rename(p, d.join(DISK))?; }
+    let more = s.more; let after = |w: &str| more.iter().position(|m| m == w).and_then(|i| more.get(i + 1)); fs::write(d.join("xemu.toml"), settings(&d, files, s.set, s.size, more.iter().any(|m| m == "/mute")))?; xbox::fresh(s, &data, true)?; let _ = fs::remove_file(d.join(LOG));
+    let wide = s.set.and_then(|s| s.get("old_wide")).is_none() && s.size.0 * 3 > s.size.1 * 4; let name = s.name.trim();
+    let mut c = Command::new(d.join(PROGRAM)); c.current_dir(&d).arg("-config_path").arg(d.join("xemu.toml")).arg("-dvd_path").arg(std::path::absolute(s.iso)?).args(["-crossbar_host", &s.host.to_string(), "-crossbar_video", if wide { "0x90000" } else { "0x80000" }, "-crossbar_name", if name.is_empty() { "Game" } else { name }]).arg("-crossbar_say").arg(data.join(xbox::SAY)).arg("-crossbar_pictures").arg(data.join(xbox::PICTURES));
+    if let Some(p) = tune::pad_argument(s.set, s.all) { c.args(["-crossbar_pad", p.trim_start_matches("--pad_setup=")]); } if let Some(k) = after("/keys") { c.args(["-crossbar_keys", k]); }
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().inspect(crate::tie)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn finds_the_system_files_by_their_content() {
+        let d = std::env::temp_dir().join(format!("crossbar-xemu-{}", std::process::id())); let _ = fs::remove_dir_all(&d); let f = folder(&d); assert_eq!(find(&d), Files::default()); fs::create_dir_all(f.join("bios")).unwrap();
+        let mut b = vec![7u8; 512]; b[..2].copy_from_slice(&[0x33, 0xC0]); fs::write(f.join("a.bin"), &b).unwrap(); assert!(find(&d).bad && find(&d).boot.is_none()); b[510..].copy_from_slice(&[0x02, 0xEE]); fs::write(f.join("Ünï.bin"), &b).unwrap(); let x = find(&d); assert_eq!(x.boot, Some(f.join("Ünï.bin"))); assert!(!x.ready() && !chosen(&x, None) && words(&x).contains("BIOS"));
+        fs::write(f.join("bios/empty.bin"), vec![0u8; 1 << 18]).unwrap(); assert!(!find(&d).ready()); let mut b = vec![0u8; 1 << 20]; b[9] = 1; fs::write(f.join("bios/x.rom"), b).unwrap(); let x = find(&d); assert!(x.ready() && words(&x).starts_with("Found")); assert!(chosen(&x, None));
+        let mut s = Set::new(); s.insert("old_engine".into(), "built_in".into()); assert!(!chosen(&x, Some(&s))); s.insert("shape".into(), "fill".into()); let t = settings(Path::new("C:\\A \"b\""), &x, Some(&s), (1920, 1080), true); assert!(t.contains("surface_scale = 3\n") && t.contains("\"stretch\"") && t.contains("volume_limit = 0.0") && t.contains("Ünï.bin\"\n") && !t.contains('\\') || t.contains("\\\"b")); fs::remove_dir_all(d).unwrap();
+    }
+}

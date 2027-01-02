@@ -34,6 +34,7 @@ def engine_licences():
 def xbox_licences():
     text = ["The engine for original Xbox games is a program of its own: a changed version of Cxbx-Reloaded (https://github.com/Cxbx-Reloaded/Cxbx-Reloaded), under the GNU General Public License, version 2.\nIts source is that project at the commit named in engine-xbox/README.md of https://github.com/bleper2005/Crossbar, with engine-xbox/crossbar-engine-xbox.patch applied.\n"]
     for f in [xbox_source / "COPYING"] + sorted(x for x in (xbox_source / "import").rglob("*") if x.is_file() and re.match(r"(?i)(licen[cs]e|copying)", x.name) and x.suffix.lower() in ("", ".txt", ".md")): text.append(f"\n{'=' * 78}\n{f.relative_to(xbox_source).as_posix()}\n\n{f.read_text('utf-8', 'replace')}\n")
+    text.append("\n" + "=" * 78 + "\nxemu\n\nThe second engine for original Xbox games is xemu v0.8.141 (https://xemu.app) with the additions in engine-xemu of https://github.com/bleper2005/Crossbar.\n\n" + zipfile.ZipFile(xbox).read("xemu/License.txt").decode("utf-8", "replace"))
     return "".join(text)
 
 dist = R / "dist" / version; shutil.rmtree(dist, ignore_errors=True); dist.mkdir(parents=True); tree = {
