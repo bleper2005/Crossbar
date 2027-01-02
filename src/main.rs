@@ -1,5 +1,6 @@
 //! Crossbar: a console style menu for games of the Xbox 360 (in Xenia) and the original Xbox (in Cxbx-Reloaded).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod disk;
 mod config; mod gfx; mod icons; mod library; mod menu; mod patches; mod pics; mod profile; mod report; mod saves; mod shortcut; mod sound; mod stfs; mod text; mod tune; mod update; mod usb; mod xbox; mod xemu;
 use config::Config; use gfx::{Batch, Gfx, Image, WHITE}; use library::Library; use menu::{Do, Key, Menu};
 use std::{path::{Path, PathBuf}, process::Child, sync::{mpsc, Arc}, time::{Duration, Instant}};
@@ -74,7 +75,7 @@ fn look_usb(m: &Menu, dir: &Path, tx: &mpsc::Sender<News>, quiet: bool) {
     let (e, o, a, tx, at, g) = (loader(&m.cfg, dir), m.cfg.folder(0), m.cfg.usb_folders.clone(), tx.clone(), places(m), m.lib.games.clone());
     std::thread::spawn(move || { let s = saves::scan(&at, &g); let _ = tx.send(News::Usb(usb::find(&e, &o, &a), s, quiet)); });
 }
-fn places(m: &Menu) -> saves::Places { saves::Places::new(&m.lib, &m.cfg.home, &m.cfg.usb_folders) }
+fn places(m: &Menu) -> saves::Places { let mut p = saves::Places::new(&m.lib, &m.cfg.home, &m.cfg.usb_folders); p.engines = m.lib.games.iter().filter(|g| g.old).filter_map(|g| Some((g.id, m.cfg.tuned.get(&g.file())?.clone()))).collect(); p }
 
 // ---- starting and ending games ----
 fn engine(cfg: &Config, dir: &Path) -> PathBuf { if cfg.engine.as_os_str().is_empty() { dir.join("engine").join("Crossbar Engine.exe") } else { cfg.engine.clone() } }
@@ -102,7 +103,7 @@ fn start_game(cfg: &Config, iso: &Path, dir: &Path, host: usize, cheats: bool, b
 fn launch(m: &Menu, i: usize, dir: &Path, host: usize, size: (u32, u32), pads: usize) -> std::io::Result<xbox::Proc> {
     let g = &m.lib.games[i]; if !g.old { return start_game(&m.cfg, &g.iso, dir, host, m.cheats(i), &extras(m, i)).map(|c| xbox::Proc::new(c, false)); }
     let s = xbox::Start { home: &m.cfg.home, pack: &dir.join("engine").join(xbox::PACK), iso: &g.iso, id: g.id, name: &g.name, host, size, pads, set: m.cfg.tuned.get(&g.file()), all: &m.cfg.pad, more: &m.cfg.extra_args_xbox }; let f = xemu::find(&m.cfg.home);
-    if xemu::chosen(&f, s.set, !xbox::saves(s.home, s.id).is_empty()) { xemu::start(&s, &f).map(|c| xbox::Proc::new(c, false).patient()) } else { xbox::start(&s).map(|c| xbox::Proc::new(c, true)) }
+    if xemu::chosen(&f, s.set, !xbox::saves_in(&xbox::all_saves(s.home), s.id).is_empty()) { xemu::start(&s, &f).map(|c| xbox::Proc::new(c, false).patient()) } else { xbox::start(&s).map(|c| xbox::Proc::new(c, true)) }
 }
 /// The whole screen the window is on, or a window.
 fn whole(window: bool) -> Option<Fullscreen> { (!window).then_some(Fullscreen::Borderless(None)) }

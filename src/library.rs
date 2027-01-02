@@ -148,7 +148,7 @@ pub fn scan(folders: &[PathBuf], data: &Path, settings: &Path) -> Library {
     lib
 }
 fn scan_disk(folders: &[PathBuf], data: &Path, home: &Path) -> Library {
-    let content = data.join("content"); let mut lib = Library::default(); let mut titles = vec![]; let mut data: Option<PathBuf> = None;
+    crate::xemu::sync(home); let content = data.join("content"); let mut lib = Library::default(); let mut titles = vec![]; let mut data: Option<PathBuf> = None;
     let profile = dirs(&content).into_iter().find(|p| p.join("FFFE07D1").is_dir());
     if let Some(p) = &profile {
         let id = p.file_name().unwrap().to_owned(); let d = p.join("FFFE07D1/00010000").join(id);

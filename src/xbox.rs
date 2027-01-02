@@ -78,8 +78,10 @@ pub fn save_name(save: &Path) -> Option<String> {
     let b = fs::read(save.join("SaveMeta.xbx")).ok()?; let t = if b.starts_with(&[0xFF, 0xFE]) { wide_text(&b[2..]) } else { String::from_utf8_lossy(&b).into() };
     t.lines().find_map(|l| l.trim().strip_prefix("Name=").map(|n| n.trim().to_string())).filter(|n| !n.is_empty())
 }
-pub fn saves(home: &Path, id: u32) -> Vec<Save> {
-    library::dirs(&all_saves(home).join(format!("{id:08x}"))).into_iter().filter(|d| d.join("SaveMeta.xbx").is_file()).map(|d| { let (size, when) = library::size_of(&d); Save { name: save_name(&d).unwrap_or_else(|| d.file_name().unwrap_or_default().to_string_lossy().into()), path: d, size, when } }).collect()
+/// The ones of both engines.
+pub fn saves(home: &Path, id: u32) -> Vec<Save> { let (mut a, b) = (saves_in(&all_saves(home), id), saves_in(&crate::xemu::saves(home), id)); if !a.is_empty() && !b.is_empty() { for s in &mut a { s.name += " (built-in engine)"; } } a.extend(b); a }
+pub fn saves_in(all: &Path, id: u32) -> Vec<Save> {
+    library::dirs(&all.join(format!("{id:08x}"))).into_iter().filter(|d| d.join("SaveMeta.xbx").is_file()).map(|d| { let (size, when) = library::size_of(&d); Save { name: save_name(&d).unwrap_or_else(|| d.file_name().unwrap_or_default().to_string_lossy().into()), path: d, size, when } }).collect()
 }
 
 // ---- the engine ----

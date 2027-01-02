@@ -1,6 +1,6 @@
 //! Original Xbox games with xemu: a second engine that runs more games. It imitates the whole console, so it needs two files of a real one.
 //! They are never part of Crossbar: whoever has them puts copies into the folder "Xbox system files". Without them the built-in engine runs the games.
-use crate::{tune::{self, Set}, xbox};
+use crate::{disk, tune::{self, Set}, xbox};
 use std::{fs, io::{Error, Result}, path::{Path, PathBuf}, process::{Child, Command, Stdio}};
 
 pub fn folder(home: &Path) -> PathBuf { home.join("Xbox system files") }
@@ -35,10 +35,25 @@ pub fn settings(d: &Path, files: &Files, set: Option<&Set>, size: (u32, u32), mu
     format!("[general]\nshow_welcome = false\nskip_boot_anim = true\n[general.updates]\ncheck = false\n[input]\nauto_bind = true\nbackground_input_capture = true\n[display]\nrenderer = \"OPENGL\"\nsetup_nvidia_profile = false\n[display.quality]\nsurface_scale = {}\n[display.window]\nvsync = true\n[display.ui]\nfit = \"{}\"\naspect_ratio = \"{}\"\nshow_menubar = false\nshow_notifications = false\n[audio]\nvolume_limit = {}\n[sys.files]\nbootrom_path = {}\nflashrom_path = {}\neeprom_path = {}\nhdd_path = {}\n",
         xbox::times(set, size), if fill { "stretch" } else { "scale" }, if wide { "16x9" } else { "4x3" }, if mute { "0.0" } else { "1.0" }, text(files.boot.as_ref().unwrap_or(&none)), text(files.bios.as_ref().unwrap_or(&none)), text(&d.join("console.bin")), text(&d.join(DISK)))
 }
+/// The hard disk of the console, with its saves. It starts small and grows.
+fn make_disk(d: &Path) -> Result<()> { if !d.join(DISK).is_file() { let p = d.join("disk.new"); fs::copy(d.join(EMPTY), &p)?; fs::rename(p, d.join(DISK))?; } Ok(()) }
+
+/// The saves are inside of the virtual hard disk. This folder has the same ones as normal files, so they can be seen, backed up and copied like all others.
+pub fn saves(home: &Path) -> PathBuf { place(home).join("saves") }
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(()); const STAMP: &str = "saves.txt";
+fn stamp(d: &Path) -> Option<String> { let m = fs::metadata(d.join(DISK)).ok()?; Some(format!("{} {}", m.len(), m.modified().ok()?.duration_since(std::time::SystemTime::UNIX_EPOCH).ok()?.as_nanos())) }
+/// After a game: brings the saves into that folder. Does nothing if the disk did not change, or while a game has it open.
+pub fn sync(home: &Path) { let _one = ONE.lock().unwrap_or_else(|e| e.into_inner()); let d = place(home); let Some(s) = stamp(&d) else { return }; if fs::read_to_string(d.join(STAMP)).is_ok_and(|x| x == s) && saves(home).is_dir() { return; } bring(home, &d); }
+fn bring(home: &Path, d: &Path) { match disk::pull(&d.join(DISK), &saves(home)) { Ok(_) => { if let Some(s) = stamp(d) { let _ = fs::write(d.join(STAMP), s); } } Err(e) => println!("saves on the virtual hard disk: {e}") } }
+/// A save in that folder was replaced or deleted: does the same on the virtual hard disk. If that is not possible, the folder goes back to what the disk has.
+pub fn settle(home: &Path, save: &Path) -> std::result::Result<(), String> {
+    let all = saves(home); let Ok(p) = save.strip_prefix(&all) else { return Ok(()) }; let _one = ONE.lock().unwrap_or_else(|e| e.into_inner()); let d = place(home); let v: Vec<String> = p.iter().map(|x| x.to_string_lossy().into_owned()).collect(); let [title, name] = &v[..] else { return Err("This save is in an unknown place.".into()) };
+    let r = make_disk(&d).and_then(|_| disk::push(&d.join(DISK), &all, title, name)); if let Err(e) = r { let _ = fs::remove_file(d.join(STAMP)); bring(home, &d); return Err(if matches!(e.raw_os_error(), Some(32 | 33)) { "Close the original Xbox game first, then try again.".into() } else if e.kind() == std::io::ErrorKind::NotFound { "Start an original Xbox game once, then try again.".into() } else { format!("{e}.") }); }
+    if let Some(s) = stamp(&d) { let _ = fs::write(d.join(STAMP), s); } Ok(())
+}
 pub fn start(s: &xbox::Start, files: &Files) -> Result<Child> {
     let data = std::path::absolute(xbox::data(s.home))?; xbox::unpack(s.pack, &data)?; let d = data.join("xemu"); if !d.join(PROGRAM).is_file() { return Err(Error::other("the part for original Xbox games is missing. Choose Check for Updates in the settings to get it")); }
-    // the hard disk of the console, with its saves. It starts small and grows.
-    if !d.join(DISK).is_file() { let p = d.join("disk.new"); fs::copy(d.join(EMPTY), &p)?; fs::rename(p, d.join(DISK))?; }
+    make_disk(&d)?;
     let wide = s.set.and_then(|s| s.get("old_wide")).is_none() && s.size.0 * 3 > s.size.1 * 4 && xbox::asks_wide(s.iso); // wide for the game and on the screen, or neither
     let more = s.more; let after = |w: &str| more.iter().position(|m| m == w).and_then(|i| more.get(i + 1)); fs::write(d.join("xemu.toml"), settings(&d, files, s.set, s.size, more.iter().any(|m| m == "/mute"), wide))?; xbox::fresh(s, &data, true)?; let _ = fs::remove_file(d.join(LOG));
     let name = s.name.trim();
