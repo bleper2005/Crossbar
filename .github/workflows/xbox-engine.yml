@@ -1,0 +1,50 @@
+# Builds the engine for original Xbox games that uses xemu, from xemu's own
+# source plus the files in engine-xemu. Same container and settings as xemu's
+# own builds.
+name: Xbox engine (xemu)
+on:
+  workflow_dispatch:
+  push:
+    paths: ["engine-xemu/**", ".github/workflows/xbox-engine.yml"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/xemu-project/xemu-win64-toolchain-gcc:sha-2881edd
+    defaults:
+      run:
+        shell: bash
+    env:
+      XEMU_COMMIT: 9896f073e739a46102d8f4b97c7eaa3bac54c1aa  # v0.8.141
+      CROSSPREFIX: x86_64-w64-mingw32.static-
+      CROSSAR: x86_64-w64-mingw32.static-gcc-ar
+      CCACHE_DIR: /tmp/ccache
+      CCACHE_MAXSIZE: 800M
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: /tmp/ccache
+          key: xemu-${{ github.sha }}
+          restore-keys: xemu-
+      - name: Get xemu's source and add the Crossbar part
+        run: |
+          git config --global --add safe.directory '*'
+          git clone -q --filter=blob:none --branch v0.8.141 https://github.com/xemu-project/xemu /tmp/xemu
+          cd /tmp/xemu
+          test "$(git rev-parse HEAD)" = "$XEMU_COMMIT"
+          python3 "$GITHUB_WORKSPACE/engine-xemu/apply.py" /tmp/xemu
+      - name: Build
+        run: |
+          cd /tmp/xemu
+          mkdir -p "$CCACHE_DIR"
+          ./build.sh -p win64-cross -Db_lto=true -Dx86_version=3
+          "${CROSSPREFIX}strip" dist/xemu.exe
+          ls -la dist
+          sha256sum dist/xemu.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xemu-crossbar
+          path: /tmp/xemu/dist
