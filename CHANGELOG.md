@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.0 (January 2, 2027)
+- A new style, now the normal one: your games as boxes on shelves, with the last played ones first. It is still the crossbar of the PS3 underneath, with a little Xbox 360. The old one is called PS3 Style, and your choice stays if you already used Crossbar.
+- Crossbar Live: friends, who is online and what they play, messages, and your achievements next to theirs. It works in every style and in the Guide over a game. It runs on our own server and has no multiplayer. It is off until you join, with no email and no password.
+- New messages show up over Xbox 360 games.
+- First step for Crossbar Live inside Xbox 360 games: a setting for each game gives it your friends and leaderboards. Tested with Modern Warfare 2, which shows your ranks and those of your friends. It is off at first.
+- Saves of original Xbox games in xemu are in Saved Games now, are backed up by themselves and can be copied to and from USB.
+- The page Information tells how well a game was tested. The whole list is at crossbar.bleepis.com/compatibility.
+- The Guide does not say "No games found" any more if the chosen game has no achievements.
+
 ## 2.2.0 (January 1, 2027)
 - Halo 2 and many other original Xbox games can run now. If you have the system files of your own Xbox, Crossbar runs the games in xemu. Without them they run in the built-in engine, like before. Tested with Halo 2 and Grand Theft Auto III.
 - New in the settings: Original Xbox System Files. It opens the folder for them and says what is missing. Crossbar does not include these files and can't help you find them.

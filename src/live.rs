@@ -23,7 +23,7 @@ pub struct Message { pub id: i64, pub mine: bool, pub text: String, pub at: i64 
 pub struct Game { pub id: u32, pub name: String, pub total: u32, pub max: u32, pub played: i64, pub got: Vec<(u32, u32, i64)>, pub done: u32, pub score: u32 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Ask { Join(String), UseCode(String), NewCode, Rename(String), Add(String), Accept(i64), Part(i64), Block(i64), Unblock(i64), Report(i64), Say(i64, String), Talk(i64), Forget(i64), Games(i64), Got(i64, u32), Hidden(bool), Earned(Vec<Game>), /** delete the account */ Leave, /** only this PC forgets it */ SignOut, Now, Bye }
+pub enum Ask { Join(String), UseCode(String), NewCode, Rename(String), Add(String), Accept(i64), Part(i64), Block(i64), Unblock(i64), Report(i64), Say(i64, String), Talk(i64), Forget(i64), Games(i64), Got(i64, u32), Hidden(bool), Earned(Vec<Game>), /** a game wants to see a leaderboard; the answer goes into a file */ Board { n: u32, game: u32, view: u32, from: i64, count: i64, who: Vec<i64> }, Score { game: u32, view: u32, rating: i64, columns: Vec<(u32, i64)> }, /** delete the account */ Leave, /** only this PC forgets it */ SignOut, Now, Bye }
 /// What the menu shows. rev changes with every news.
 #[derive(Clone, Default)]
 pub struct Shared { pub rev: u64, pub joined: bool, pub hidden: bool, /** the last try reached the server */ pub ok: bool, pub state: Option<State>, pub talk: HashMap<i64, Vec<Message>>, pub games: HashMap<i64, Vec<Game>>, pub got: HashMap<(i64, u32), Vec<(u32, u32, i64)>>, pub code: String, /** to tell the person, true = something went wrong */ pub say: Vec<(String, bool)>, /** questions that are not answered yet */ pub busy: usize, here: Here, quick: bool }
@@ -58,12 +58,12 @@ impl Worker {
         let mut wait = Duration::from_millis(if self.f.key.is_empty() { 3_600_000 } else { 400 }); let mut fails = 0u32;
         loop {
             let a = match rx.recv_timeout(wait) { Ok(a) => Some(a), Err(mpsc::RecvTimeoutError::Timeout) => None, Err(_) => return };
-            let bye = a == Some(Ask::Bye); let asked = a.is_some(); let quiet = matches!(a, None | Some(Ask::Now | Ask::Earned(_) | Ask::Bye)); let r = self.one(a.unwrap_or(Ask::Now)); if asked { self.with(|s| s.busy = s.busy.saturating_sub(1)); } if bye { return; }
+            let bye = a == Some(Ask::Bye); let asked = a.is_some(); let quiet = matches!(a, None | Some(Ask::Now | Ask::Earned(_) | Ask::Bye | Ask::Board { .. } | Ask::Score { .. })); let r = self.one(a.unwrap_or(Ask::Now)); if asked { self.with(|s| s.busy = s.busy.saturating_sub(1)); } if bye { return; }
             match r {
                 Ok(()) => { fails = 0; self.with(|s| s.ok = true); } Err(Bad::Who) => { self.forget(); self.say("Crossbar Live does not know this PC any more. Please join again", true); }
                 Err(Bad::Away) => { fails += 1; self.with(|s| s.ok = false); if !quiet { self.say("Crossbar Live can't be reached right now", true); } } Err(Bad::Say(t)) => if !quiet { self.say(t, true); },
             }
-            let quick = self.s.lock().unwrap_or_else(|e| e.into_inner()).quick; wait = Duration::from_secs(if self.f.key.is_empty() { 3600 } else if fails > 0 { (10 << fails.min(5)).min(300) } else if quick { 5 } else { 40 });
+            let quick = self.s.lock().unwrap_or_else(|e| e.into_inner()).quick; wait = Duration::from_secs(if self.f.key.is_empty() { 3600 } else if fails > 0 { (10 << fails.min(5)).min(300) } else if quick { 5 } else { 20 });
         }
     }
     fn forget(&mut self) { self.f = File::default(); let _ = std::fs::remove_file(&self.p); self.known = None; self.with(|s| { let (say, busy, rev) = (std::mem::take(&mut s.say), s.busy, s.rev); *s = Shared { say, busy, rev, here: s.here.clone(), ok: true, ..Default::default() }; }); }
@@ -89,6 +89,12 @@ impl Worker {
             Ask::Games(i) => { let mut v = self.call("games", json!({ "id": i }))?; let g = Self::take(&mut v, "games"); self.with(|s| s.games.insert(i, g)); return Ok(()); } Ask::Got(i, g) => { let mut v = self.call("got", json!({ "id": i, "game": g }))?; let l = Self::take(&mut v, "got"); self.with(|s| s.got.insert((i, g), l)); return Ok(()); }
             Ask::Hidden(h) => { self.f.hidden = h; self.save(); self.with(|s| { s.hidden = h; s.here.hidden = h; }); }
             Ask::Earned(g) => { let mut h = DefaultHasher::new(); g.hash(&mut h); self.f.id.hash(&mut h); let n = h.finish(); if n == self.f.sent { return Ok(()); } for part in g.chunks(50) { self.call("earned", json!({ "games": part }))?; } self.f.sent = n; self.save(); }
+            Ask::Score { game, view, rating, columns } => { self.call("score", json!({ "game": game, "view": view, "rating": rating, "columns": columns }))?; return Ok(()); }
+            Ask::Board { n, game, view, from, count, who } => {
+                let r = self.call("board", json!({ "game": game, "view": view, "from": from, "count": count, "who": who })); let home = self.p.parent().unwrap_or(Path::new("")).to_path_buf();
+                let t = match &r { Ok(v) => { let mut o = format!("ok\t{}\n", v["all"]); for x in v["rows"].as_array().into_iter().flatten() { o += &format!("{}\t{}\t{}\t{}", x["who"], x["rank"], x["rating"], x["tag"].as_str().unwrap_or("").replace(['\t', '\n', '\r'], " ")); for c in x["columns"].as_array().into_iter().flatten() { o += &format!("\t{}:{}", c[0], c[1]); } o.push('\n'); } o } Err(_) => "no\n".into() };
+                crate::bridge::answer(&home, n, &t); r?; return Ok(());
+            }
             Ask::Leave => { self.call("leave", json!({}))?; self.forget(); self.say("Your account and everything about it was deleted", false); return Ok(()); } Ask::SignOut => { self.call("sign-out", json!({}))?; self.forget(); self.say("This PC is signed out", false); return Ok(()); } Ask::Bye => { self.call("bye", json!({}))?; return Ok(()); }
         }
         self.sync()

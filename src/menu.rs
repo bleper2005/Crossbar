@@ -31,6 +31,12 @@ struct Info { pic: Pic, rows: Vec<(String, String)>, text: String, a: f32, open:
 // short enough for the two lines of the 360 menus
 const KEPT: [&str; 3] = ["It stays on this PC. For the 360 you need the disc again.", "They stay on this PC. For the 360 you need the discs again.", "The 360 did not finish it. Delete it and install it again."];
 const ORDERS: [&str; 3] = ["Last Played", "Name", "Time Played"];
+/// How well this game was tested, in a word and a sentence. The same list is on the website.
+fn tested(g: &Game) -> Option<(&'static str, String)> {
+    static ALL: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new(); let v = ALL.get_or_init(|| serde_json::from_str(include_str!("../compatibility.json")).unwrap_or_default()); let id = format!("{:08X}", g.id);
+    // GTA IV has the number of its episodes, but only they were tested
+    let x = v["games"].as_array()?.iter().find(|x| x["id"] == id.as_str() && (g.id != 0x545407F2 || g.disc_name.contains("Episodes")))?; Some((match x["state"].as_str()? { "green" => "Perfect", "yellow" => "Smaller issues", _ => "Does not work well" }, x["text"].as_str()?.into()))
+}
 /// The pictures of one or all games, one at a time over the whole screen.
 #[derive(Default)]
 struct View { /** file and name */ games: Vec<(PathBuf, String)>, /** file, time, which game */ files: Vec<(PathBuf, u64, usize)>, at: usize, tex: Option<(TexId, f32)>, a: f32, open: bool }
@@ -413,7 +419,7 @@ impl Menu {
             Act::Pick(Set::Dash, v) => { let v = SHOWN[v.min(SHOWN.len() - 1)]; if v == self.dash_no() { self.sounds.push(Snd::Back); return None; } self.cfg.dash = v; self.sw = Some(0.); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
             Act::Pick(s, v) => { self.apply(s, v); self.build(); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
             Act::GameInfo(i) => { let g = self.lib.games[i].clone(); let t = self.cfg.played.get(&g.time_key()).copied();
-                self.show(Pic::Cover(i), vec![("Title", g.name.clone()), ("Last Played", date(g.played, c24)), ("Time Played", t.map_or("Counted from now on".into(), spent)), (if g.old { "Console" } else { "Achievements" }, if g.old { "Original Xbox".into() } else { format!("{} of {}", g.achievements.iter().filter(|a| a.done).count(), g.achievements.len()) }), ("Size", size(g.size)), ("Settings", Some(tune::words(self.cfg.tuned.get(&g.file()))).filter(|w| !w.is_empty()).unwrap_or("Normal".into())), ("Title Number", format!("{:08X}", g.id)), ("File", g.iso.display().to_string())], self.fixes.get(&format!("{:08X}", g.id)).map(|f| f.note.clone()).unwrap_or_default()); }
+                self.show(Pic::Cover(i), vec![("Title", g.name.clone()), ("Last Played", date(g.played, c24)), ("Time Played", t.map_or("Counted from now on".into(), spent)), (if g.old { "Console" } else { "Achievements" }, if g.old { "Original Xbox".into() } else { format!("{} of {}", g.achievements.iter().filter(|a| a.done).count(), g.achievements.len()) }), ("Size", size(g.size)), ("Compatibility", tested(&g).map_or("Not tested yet".into(), |t| t.0.to_string())), ("Settings", Some(tune::words(self.cfg.tuned.get(&g.file()))).filter(|w| !w.is_empty()).unwrap_or("Normal".into())), ("Title Number", format!("{:08X}", g.id)), ("File", g.iso.display().to_string())], self.fixes.get(&format!("{:08X}", g.id)).map(|f| f.note.clone()).filter(|n| !n.is_empty()).or_else(|| tested(&g).map(|t| t.1)).unwrap_or_default()); }
             Act::SaveInfo(i, k) => { let g = &self.lib.games[i]; let s = g.saves[k].clone(); let n = g.name.clone(); self.show(Pic::Icon("saves"), vec![("Title", n), ("Name", s.name.clone()), ("Changed", date(s.when, c24)), ("Size", size(s.size))], String::new()); }
             Act::TrophyInfo(i, k) => { let g = &self.lib.games[i]; let a = g.achievements[k].clone(); let n = g.name.clone(); let mut r = vec![("Achievement", a.name.clone()), ("Game", n), ("Gamerscore", a.score.to_string())]; if a.done { r.push(("Earned", earned(a.when, c24, a.day))); } else if g.nameless() { r.push(("Earned", "Not known".into())); } self.show(if a.badge.is_empty() { Pic::Icon(if a.done { "gold" } else { "locked" }) } else { Pic::Badge(i, k) }, r, a.text); }
             Act::XboxGame(i) => { let x = self.lib.xbox.games[i].clone(); let pic = self.item().pic; let mut r = vec![("Title", x.name), ("Gamerscore", format!("{} of {}", x.score, x.max)), ("Achievements", format!("{} of {}", x.unlocked, x.all.max(x.unlocked)))]; if !x.last.is_empty() { r.push(("Last Played", x.last)); } r.push(("Copied", self.lib.xbox.copied.clone())); let t = if x.id.is_empty() { x.earned.iter().map(|e| format!("{} ({})", e.name, earned(e.when, c24, true))).collect::<Vec<_>>().join(", ") } else { String::new() }; self.show(pic, r, t); }
@@ -630,3 +636,9 @@ impl Menu {
     }
 }
 fn g_width(g: &Gfx) -> f32 { 720. * g.size.0 as f32 / g.tall() }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn tested_games() { let g = |id, n: &str| Game { id, disc_name: n.into(), ..Default::default() }; assert_eq!(tested(&g(0x4D530919, "Halo 4")).unwrap().0, "Perfect"); assert_eq!(tested(&g(0x41560855, "")).unwrap().0, "Smaller issues"); assert!(tested(&g(0x545407F2, "GTA IV")).is_none() && tested(&g(0x545407F2, "GTA IV - Episodes from Liberty City")).is_some() && tested(&g(1, "x")).is_none()); }
+}

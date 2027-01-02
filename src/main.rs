@@ -1,6 +1,6 @@
 //! Crossbar: a console style menu for games of the Xbox 360 (in Xenia) and the original Xbox (in Cxbx-Reloaded).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod disk;
+mod bridge; mod disk;
 mod config; mod gfx; mod icons; mod library; mod live; mod menu; mod patches; mod pics; mod profile; mod report; mod saves; mod shortcut; mod sound; mod stfs; mod text; mod tune; mod update; mod usb; mod xbox; mod xemu;
 use config::Config; use gfx::{Batch, Gfx, Image, WHITE}; use library::Library; use menu::{Do, Key, Menu};
 use std::{path::{Path, PathBuf}, process::Child, sync::{mpsc, Arc}, time::{Duration, Instant}};
@@ -101,7 +101,7 @@ fn start_game(cfg: &Config, iso: &Path, dir: &Path, host: usize, cheats: bool, b
 }
 /// Starts a game with the engine of its console.
 fn launch(m: &Menu, i: usize, dir: &Path, host: usize, size: (u32, u32), pads: usize) -> std::io::Result<xbox::Proc> {
-    let g = &m.lib.games[i]; if !g.old { return start_game(&m.cfg, &g.iso, dir, host, m.cheats(i), &extras(m, i)).map(|c| xbox::Proc::new(c, false)); }
+    let g = &m.lib.games[i]; if !g.old { let mut more = extras(m, i); if m.live.joined && m.cfg.tuned.get(&g.file()).is_some_and(|s| s.contains_key("online")) { bridge::prepare(&m.cfg.home, &m.live); more.extend(["--local_live=true".into(), format!("--live_folder={}", bridge::folder(&m.cfg.home).display())]); } return start_game(&m.cfg, &g.iso, dir, host, m.cheats(i), &more).map(|c| xbox::Proc::new(c, false)); }
     let s = xbox::Start { home: &m.cfg.home, pack: &dir.join("engine").join(xbox::PACK), iso: &g.iso, id: g.id, name: &g.name, host, size, pads, set: m.cfg.tuned.get(&g.file()), all: &m.cfg.pad, more: &m.cfg.extra_args_xbox }; let f = xemu::find(&m.cfg.home);
     if xemu::chosen(&f, s.set, !xbox::saves_in(&xbox::all_saves(s.home), s.id).is_empty()) { xemu::start(&s, &f).map(|c| xbox::Proc::new(c, false).patient()) } else { xbox::start(&s).map(|c| xbox::Proc::new(c, true)) }
 }
@@ -184,7 +184,7 @@ fn quit_buttons() -> bool { (0..4).any(|i| unsafe { let mut s: XINPUT_STATE = st
 const HOLD: u32 = WM_APP + 0x50; const CHEATS: u32 = WM_APP + 0x51;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 struct App {
-    live: live::Live, live_rev: u64, dir: PathBuf, /** updates come from here instead of GitHub, for tests */ from: String, cfg: Config, win: Option<Arc<Window>>, gfx: Option<Gfx>, art: text::Art, batch: Batch, menu: Option<Menu>, covers: Covers, sound: sound::Sound, silent: bool, hidden: bool,
+    live: live::Live, live_rev: u64, /** last look at what the game wants */ bridged: Instant, dir: PathBuf, /** updates come from here instead of GitHub, for tests */ from: String, cfg: Config, win: Option<Arc<Window>>, gfx: Option<Gfx>, art: text::Art, batch: Batch, menu: Option<Menu>, covers: Covers, sound: sound::Sound, silent: bool, hidden: bool,
     rx: mpsc::Receiver<News>, tx: mpsc::Sender<News>, last: Instant, /** which game ended last, and how */ ended: Option<(PathBuf, String)>, /** the game's picture behind the open Guide */ snap: Option<Image>, /** games that ended since the library was last read */ played: Vec<PathBuf>, /** the game of the shortcut that started Crossbar */ begin: Option<String>, /** last look for a shortcut */ asked: Instant, pads: Option<gilrs::Gilrs>, held: Option<(Key, Instant)>, stick: Option<Key>, focus: bool,
     game: Option<(xbox::Proc, usize, Instant)>, want: Option<(usize, Instant)>, combo: Option<Instant>, isos: Vec<PathBuf>, look: Instant, end: Option<Instant>, frames: u32, stop_after: Option<Instant>, cursor: Instant, quit_after: Option<f32>, press: Option<Instant>, tiles: Tiles, part: Option<usize>, closing: bool, first: u32, job: Option<usb::Job>, start: Instant, told: u64, keys: Vec<(f32, Key)>,
     /// the Xbox button, and the way back into the game: (with the cheat menu, since)
@@ -227,7 +227,8 @@ impl App {
     fn look_for_updates(&self, wait: u64, asked: bool) { let (dir, from, tx) = (self.dir.clone(), self.from.clone(), self.tx.clone()); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(wait)); let _ = tx.send(News::Update(update::check(&dir, &from), asked)); }); }
     /// Questions for Crossbar Live and its news.
     fn friends(&mut self) {
-        let Some(m) = &mut self.menu else { return }; if let Some(s) = self.live.news(self.live_rev) { self.live_rev = s.rev; for (t, _) in &s.say { println!("live: {t}"); } let new = s.joined && !m.live.joined; m.live_news(s); if new { self.live.ask(live::Ask::Earned(earned(m))); } }
+        let Some(m) = &mut self.menu else { return }; if let Some(s) = self.live.news(self.live_rev) { self.live_rev = s.rev; for (t, _) in &s.say { println!("live: {t}"); } if let (Some(p), Some((_, i, _))) = (self.part, &self.game) { let g = m.lib.games.get(*i); if g.is_some_and(|g| !g.old) && m.asleep() { if let Some((t, false)) = s.say.last() { bridge::words(p as HWND, t); } } if bridge::folder(&m.cfg.home).is_dir() { bridge::share(&m.cfg.home, &s); } } let new = s.joined && !m.live.joined; m.live_news(s); if new { self.live.ask(live::Ask::Earned(earned(m))); } }
+        if self.part.is_some() && m.live.joined && self.bridged.elapsed().as_millis() > 40 { self.bridged = Instant::now(); bridge::look(&m.cfg.home, &self.live); }
         for a in std::mem::take(&mut m.asks) { self.live.ask(a); } self.live.here(here(m, self.game.as_ref().filter(|_| self.part.is_some()).map(|g| g.1)), m.live_open());
     }
     fn front(&self) -> bool { self.hidden || unsafe { GetForegroundWindow() == self.hwnd() } }
@@ -457,7 +458,7 @@ fn main() {
         if std::process::Command::new(dir.join("Crossbar.exe")).args(&args).spawn().is_ok() { return; } } }
     let _ = std::fs::create_dir_all(cfg.folder(0));
     let (tx, rx) = mpsc::channel(); let now = Instant::now();
-    let mut app = App { live: live::Live::new(&cfg.home, &get("--live").unwrap_or(live::SERVER.into())), live_rev: 0, dir, from, cfg, win: None, gfx: None, art: text::Art::new(1.), batch: Batch::default(), menu: None, covers: Covers::default(), sound: sound::Sound::new(hidden), silent: hidden, hidden, rx, tx, last: now, ended: None, snap: None, played: vec![], begin: get("--start"), asked: now, pads: gilrs::GilrsBuilder::new().with_default_filters(false).build().ok(), held: None, stick: None, focus: true,
+    let mut app = App { live: live::Live::new(&cfg.home, &get("--live").unwrap_or(live::SERVER.into())), live_rev: 0, bridged: Instant::now(), dir, from, cfg, win: None, gfx: None, art: text::Art::new(1.), batch: Batch::default(), menu: None, covers: Covers::default(), sound: sound::Sound::new(hidden), silent: hidden, hidden, rx, tx, last: now, ended: None, snap: None, played: vec![], begin: get("--start"), asked: now, pads: gilrs::GilrsBuilder::new().with_default_filters(false).build().ok(), held: None, stick: None, focus: true,
         game: None, want: None, combo: None, isos: vec![], look: now, end: None, frames: 0, stop_after: get("--seconds").and_then(|s| s.parse().ok()).map(|s| now + Duration::from_secs_f32(s)), cursor: now, quit_after: None, press: None, tiles: Tiles::default(), part: None, closing: false, first: get("--game").and_then(|s| s.parse().ok()).unwrap_or(0), job: None, start: now, told: 0, keys: get("--keys").iter().flat_map(|s| s.split_whitespace()).filter_map(|s| { let (t, k) = s.split_once(':')?; Some((t.parse().ok()?, match k { "u" => Key::Up, "d" => Key::Down, "a" => Key::Enter, "b" => Key::Back, "x" => Key::Erase, "l" => Key::Left, "r" => Key::Right, "y" => Key::Options, "h" => Key::Guide, _ => return None })) }).collect(),
         button: None, back: None, over: None, loud: now, seen: now, next: None, leave: None }; // --keys "5:d 6:a 1003:h": test key presses at those seconds, from 1000 on counted from the game's first picture
     if let (true, Some(p)) = (hidden, get("--drop")) { for p in p.split('|') { app.dropped(p.into()); } }

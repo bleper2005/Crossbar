@@ -11,7 +11,8 @@ Play your own Xbox 360 and original Xbox games on a Windows PC. Crossbar has eng
 ## What it does
 
 - Shows your games with their official artwork, saves, achievements and play time
-- Nine menu styles: a crossbar like on the PS3, the Xbox 360 dashboards from 2005 to 2012, Freestyle, Aurora and XeXMenu
+- Ten menu styles: your games as boxes on shelves, a crossbar like on the PS3, the Xbox 360 dashboards from 2005 to 2012, Freestyle, Aurora and XeXMenu
+- **Crossbar Live**, if you want it: friends, who plays what, messages and achievements, in the menu and in the Guide over a game
 - A Guide on the Xbox button, in every game and in every style
 - **Your own games:** put `.iso` files into the `Games` folder, pick files and folders from any drive in the menu, or drop them onto the window
 - **USB drives:** loads games that a 360 installed on a USB drive, and copies, moves, backs up and deletes saves in both directions
@@ -31,7 +32,7 @@ Play your own Xbox 360 and original Xbox games on a Windows PC. Crossbar has eng
 
 ![Saves on a USB drive](docs/usb.jpg)
 
-![Four of the nine styles](docs/styles.jpg)
+![Four of the ten styles](docs/styles.jpg)
 
 **Questions, problems and ideas:** [join the Discord server](https://discord.gg/CGwVmkdeP6). It is only for games you dumped yourself, so no piracy talk there.
 
@@ -59,7 +60,26 @@ To make room on the USB drive for the next discs, choose **Load Games from USB**
 
 After each game, Crossbar also keeps a copy of every save that changed, and the newest 8 of them stay. To get one back, press **Y** on the save, then **Restore a Backup**. You can turn this off in the settings.
 
-Saves of original Xbox games in xemu are on its virtual hard disk, `Xbox data/xemu/disk.qcow2`. They are not in **Saved Games** yet and not in the automatic backups. To keep a copy, copy that file while no game is running.
+Saves of original Xbox games in xemu are on its virtual hard disk, `Xbox data/xemu/disk.qcow2`. Crossbar reads them from there after every game, so they are in **Saved Games**, in the automatic backups and can be copied to and from USB like all others. The two engines have separate saves.
+
+## Crossbar Live
+
+Crossbar Live is the online part of Crossbar. It runs on our own small server and has nothing to do with Xbox Live or Microsoft. There is no multiplayer. It is off until you join, and nothing is sent before that.
+
+You join with a gamertag, in the menu under **Users** or in the Guide. There is no email and no password: your PC gets a key, and a second PC gets in with a code from the first. If you lose the only PC that is signed in, the account can't be opened again.
+
+- Friends, who is online and what they play
+- Messages to friends, also from the Guide during a game
+- Your achievements next to those of your friends
+- New: friends and leaderboards inside Xbox 360 games. It is off. Turn it on for a game under **Game Settings**, **Crossbar Live in the Game**. Only Modern Warfare 2 is tested so far: it reads your friends and shows your ranks and theirs. Other games may have problems with it, then turn it off again. You can’t play online matches.
+
+![Friends in Crossbar Live](docs/live.jpg)
+
+What is stored and who sees it is written in the menu and on [live.bleepis.com](https://live.bleepis.com). **Delete Account** removes everything at once. The source of the server is in `live`.
+
+## Compatibility
+
+[The list of tested games](https://crossbar.bleepis.com/compatibility/) says how each one runs. It is made from `compatibility.json`.
 
 ## Original Xbox system files
 
