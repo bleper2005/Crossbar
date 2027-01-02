@@ -60,7 +60,7 @@ change(M, "void xemu_hud_update(void)\n{\n", """void xemu_hud_update(void)
 change(M, "void xemu_hud_render()\n{\n", "void xemu_hud_render()\n{\n    if (crossbar_hosted()) {\n        return;\n    }\n\n")
 N = "ui/xui/notifications.cc"
 change(N, '#include "notifications.hh"\n', '#include "notifications.hh"\n#include "../crossbar.h"\n')
-change(N, "void xemu_queue_error_message(const char *msg)\n{\n", "void xemu_queue_error_message(const char *msg)\n{\n    crossbar_say(msg);\n")
+change(N, "void xemu_queue_error_message(const char *msg)\n{\n", "void xemu_queue_error_message(const char *msg)\n{\n    crossbar_error(msg);\n")
 
 # ---- controllers ----
 I = "ui/xemu-input.c"
