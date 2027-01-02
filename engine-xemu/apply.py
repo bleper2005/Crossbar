@@ -84,10 +84,6 @@ V = "system/vl.c"
 change(V, '#include "ui/xemu-input.h"\n', '#include "ui/xemu-input.h"\n#include "ui/crossbar.h"\n')
 change(V, "    int size = get_image_size(path, NULL);\n\n    if (size < 0) {\n        char *msg = g_strdup_printf(\"Failed to open EEPROM", "    crossbar_console_settings(path);\n\n    int size = get_image_size(path, NULL);\n\n    if (size < 0) {\n        char *msg = g_strdup_printf(\"Failed to open EEPROM")
 
-# ---- widescreen ----
-A = "hw/xbox/acpi_xbox.c"
-change(A, "    if (addr == XBOX_PM_GPIO_ASPECT_RATIO) {\n", "    fprintf(stderr, \"gpio 0x%x = 0x%x\\n\", (unsigned)addr, (unsigned)val);\n    if (addr == XBOX_PM_GPIO_ASPECT_RATIO) {\n")
-
 # ---- the program ----
 change("ui/xui/meson.build", "  'compat.cc',\n", "  'compat.cc',\n  'crossbar.cc',\n")
 change("version.rc", 'IDI_ICON1 ICON', '1 24 "crossbar.manifest"\n\nIDI_ICON1 ICON')

@@ -102,7 +102,7 @@ fn start_game(cfg: &Config, iso: &Path, dir: &Path, host: usize, cheats: bool, b
 fn launch(m: &Menu, i: usize, dir: &Path, host: usize, size: (u32, u32), pads: usize) -> std::io::Result<xbox::Proc> {
     let g = &m.lib.games[i]; if !g.old { return start_game(&m.cfg, &g.iso, dir, host, m.cheats(i), &extras(m, i)).map(|c| xbox::Proc::new(c, false)); }
     let s = xbox::Start { home: &m.cfg.home, pack: &dir.join("engine").join(xbox::PACK), iso: &g.iso, id: g.id, name: &g.name, host, size, pads, set: m.cfg.tuned.get(&g.file()), all: &m.cfg.pad, more: &m.cfg.extra_args_xbox }; let f = xemu::find(&m.cfg.home);
-    if xemu::chosen(&f, s.set) { xemu::start(&s, &f).map(|c| xbox::Proc::new(c, false)) } else { xbox::start(&s).map(|c| xbox::Proc::new(c, true)) }
+    if xemu::chosen(&f, s.set) { xemu::start(&s, &f).map(|c| xbox::Proc::new(c, false).patient()) } else { xbox::start(&s).map(|c| xbox::Proc::new(c, true)) }
 }
 /// The whole screen the window is on, or a window.
 fn whole(window: bool) -> Option<Fullscreen> { (!window).then_some(Fullscreen::Borderless(None)) }
@@ -285,11 +285,12 @@ impl App {
         if self.part.is_none() { if let Some((c, _, t)) = &self.game { if let Some(p) = part_of(host, c.id()) { if (draws(p) && t.elapsed().as_millis() > 1200) || t.elapsed().as_secs() > if title(p).contains("Preloading") { 300 } else { 75 } {
             println!("game picture shown after {:.1} s", t.elapsed().as_secs_f32()); self.part = Some(p as usize); self.seen = Instant::now(); self.fit(); unsafe { ShowWindow(p, SW_SHOWNA); if !self.hidden && GetForegroundWindow() == host { SetFocus(p); } } if let Some(m) = &mut self.menu { m.playing = true; }
         } } } }
-        if self.closing && self.game.is_some() && self.end.is_some_and(|e| e.elapsed().as_secs() > 12) { el.exit(); return; }
+        if self.closing && self.game.is_some() && self.end.is_some_and(|e| e.elapsed().as_secs() > self.game.as_ref().map_or(0, |g| g.0.time).max(32) - 20) { el.exit(); return; }
         let close = matches!((&self.game, self.quit_after), (Some(g), Some(q)) if g.2.elapsed().as_secs_f32() > q) || quit_buttons();
         let press = if self.game.is_none() || !close { self.combo = None; false } else { self.combo.get_or_insert_with(Instant::now).elapsed().as_millis() > 1500 };
         if press { self.close_game(); self.combo = Some(Instant::now() + Duration::from_secs(3600)); } // once per press
-        self.resume(); if self.leave.is_some_and(|t| t.elapsed().as_secs() > 20) { self.leave = None; if let Some((c, ..)) = &mut self.game { println!("the game did not close by itself"); c.kill(); } }
+        self.resume(); let time = self.game.as_ref().map_or(20, |g| g.0.time); if let (Some(t), true, Some(m)) = (self.leave, time > 20, &mut self.menu) { if t.elapsed().as_secs() >= 4 && m.quiet() { m.say("Writing to the virtual hard disk. This can take a moment"); } }
+        if self.leave.is_some_and(|t| t.elapsed().as_secs() > time) { self.leave = None; if let Some((c, ..)) = &mut self.game { println!("the game did not close by itself"); c.kill(); } }
         let Some(m) = &mut self.menu else { return };
         if let Some((i, t)) = self.want { if t.elapsed().as_millis() > 750 { self.want = None; let pads = self.pads.as_ref().map_or(1, |p| p.gamepads().count()); match launch(m, i, &self.dir, host as usize, self.gfx.as_ref().map_or((1280, 720), |g| g.size), pads) { Ok(c) => { println!("started {} as {}", m.lib.games[i].name, c.id()); self.game = Some((c, i, Instant::now())) } Err(e) => { m.game_over(); m.say(&format!("The game could not be started: {e}")); } } } }
         if let Some((c, i, t)) = &mut self.game {

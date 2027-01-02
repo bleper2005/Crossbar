@@ -39,6 +39,7 @@ int picture = -1;
 // The Guide was opened, and the game goes on until its picture is saved.
 bool wanted = false;
 bool held = false;
+bool running = false;  // the game has drawn something
 
 // ---- controllers ----
 constexpr size_t kCount = 16;
@@ -414,12 +415,23 @@ void crossbar_say(const char *message) {
   }
 }
 
+void crossbar_error(const char *message) {
+  crossbar_say(message);
+  if (host && !running) {
+    // Nobody could see or answer anything now. Crossbar shows the message.
+    std::fprintf(stderr, "%s\n", message);
+    std::fflush(nullptr);
+    TerminateProcess(GetCurrentProcess(), 1);
+  }
+}
+
 void crossbar_picture_done(SDL_Window *window) {
   // The rate of the game, not of the window. Crossbar shows the game as soon as
   // there is one.
   static double next = 0.0;
   if (const double now = Seconds(); now >= next && g_nv2a_stats.increment_fps) {
     next = now + 0.5;
+    running = true;
     SetWindowTextW(game, Wide(name + " " +
                               std::to_string(g_nv2a_stats.increment_fps) +
                               ".0 FPS").c_str());

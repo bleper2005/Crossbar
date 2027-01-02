@@ -13,6 +13,25 @@ fn head(f: &mut File) -> Option<(u64, u64, Vec<u8>)> { let (at, size) = library:
 pub fn about(f: &mut File) -> Option<About> {
     let (_, _, b) = head(f)?; let c = le(&b, 0x118)?.checked_sub(le(&b, 0x104)?)? as usize; Some(About { id: le(&b, c.checked_add(8)?)?, name: wide_text(b.get(c + 12..c + 92)?) })
 }
+/// Does the game ask the console whether the screen is wide? Only these games draw a wide picture, and not all of them tell the console about it.
+pub fn asks_wide(iso: &Path) -> bool {
+    let go = || { let mut f = File::open(iso).ok()?; let (at, size, _) = head(&mut f)?; if size > 64 << 20 { return None; } let mut b = vec![0u8; size as usize]; f.seek(SeekFrom::Start(at)).ok()?; f.read_exact(&mut b).ok()?; wide_in(&b) }; go().unwrap_or(false)
+}
+/// The console function 24 gives its settings, number 8 are the ones of the screen, and the lowest bit of the answer means wide.
+fn wide_in(b: &[u8]) -> Option<bool> {
+    let base = le(b, 0x104)?; let list = le(b, 0x120)?.checked_sub(base)? as usize; let mut parts = vec![];
+    for i in 0..(le(b, 0x11C)? as usize).min(200) { let o = list + i * 56; let (to, from, n) = (le(b, o + 4)?, le(b, o + 12)? as usize, le(b, o + 16)? as usize); if let Some(s) = b.get(from..from.checked_add(n)?) { parts.push((to, s)); } }
+    let at = |v: u32| parts.iter().find_map(|(to, s)| s.get(v.checked_sub(*to)? as usize..).filter(|s| !s.is_empty()));
+    let table = [0x5B6D40B6u32, 0xEFB1F152].iter().map(|k| le(b, 0x158).unwrap_or(0) ^ k).find(|v| at(*v).is_some())?; let t = at(table)?;
+    let slot = (0..400).map_while(|i| le(t, i * 4).filter(|v| *v != 0).map(|v| (i, v))).find(|(_, v)| v & 0xFFFF == 24)?.0 as u32 * 4 + table; let slot = slot.to_le_bytes();
+    let near = |to: u32, s: &[u8], m: usize| le(s, m + 1).map(|d| (to + m as u32 + 5).wrapping_add(d)); // where a call goes
+    let mut jumps = vec![]; for (to, s) in &parts { for (m, w) in s.windows(6).enumerate() { if w[..2] == [0xFF, 0x25] && w[2..] == slot { jumps.push(to + m as u32); } } }
+    let mut asks = vec![];
+    for (to, s) in &parts { for m in 2..s.len().saturating_sub(5) { if s[m - 2..m] == [0x6A, 8] && (s[m] == 0xE8 && near(*to, s, m).is_some_and(|v| jumps.contains(&v)) || s[m..m + 2] == [0xFF, 0x15] && s[m + 2..m + 6] == slot) { if let Some(f) = s[m.saturating_sub(40)..m].windows(3).rposition(|w| w == [0x55, 0x8B, 0xEC]) { asks.push(to + (m.saturating_sub(40) + f) as u32); } } } }
+    // tests of the lowest bit: test al,1  and al,1  and r32,1  and r8,1
+    let bit = |s: &[u8]| s.windows(3).any(|w| matches!(w, [0xA8 | 0x24, 1, _] | [0x83, 0xE0..=0xE7, 1] | [0x80, 0xE0..=0xE3, 1] | [0xF6, 0xC0..=0xC3, 1]));
+    Some(parts.iter().any(|(to, s)| (0..s.len().saturating_sub(5)).any(|m| s[m] == 0xE8 && near(*to, s, m).is_some_and(|v| asks.contains(&v)) && bit(&s[m + 5..(m + 53).min(s.len())]))))
+}
 /// The title picture, which the game also puts next to its saves.
 pub fn picture(iso: &Path) -> Option<Image> {
     let mut f = File::open(iso).ok()?; let (at, size, b) = head(&mut f)?; let base = le(&b, 0x104)?; let list = le(&b, 0x120)?.checked_sub(base)? as usize;
@@ -114,9 +133,11 @@ fn bmp(b: &[u8]) -> Option<Image> {
 }
 
 /// A running game. Some games end themselves to start another program of their disc; this then follows the new one.
-pub struct Proc { child: Child, next: Option<std::os::windows::io::OwnedHandle>, id: u32, old: bool }
+pub struct Proc { child: Child, next: Option<std::os::windows::io::OwnedHandle>, id: u32, old: bool, /** seconds it gets for closing */ pub time: u64 }
 impl Proc {
-    pub fn new(child: Child, old: bool) -> Self { Self { id: child.id(), child, next: None, old } }
+    pub fn new(child: Child, old: bool) -> Self { Self { id: child.id(), child, next: None, old, time: 20 } }
+    /// xemu finishes writing its hard disk first, and the saves are on it. That can take a while on a slow drive.
+    pub fn patient(mut self) -> Self { self.time = 180; self }
     pub fn id(&self) -> u32 { self.id }
     pub fn kill(&mut self) { use {std::os::windows::io::AsRawHandle, windows_sys::Win32::System::Threading::TerminateProcess}; match &self.next { Some(h) => unsafe { TerminateProcess(h.as_raw_handle() as _, 1); }, None => { let _ = self.child.kill(); } } }
     /// (how it ended, or none while it runs; true = it goes on as another program)
@@ -143,7 +164,7 @@ mod tests {
     #[test] fn follows_a_game_that_starts_another_program() {
         let c = Command::new("cmd.exe").args(["/c", "start /b ping.exe -n 2 127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap(); crate::tie(&c); let id = c.id(); let t = std::time::Instant::now(); let mut found = None;
         while found.is_none() && t.elapsed().as_secs() < 5 { found = crate::also_tied(id, "PING.EXE"); std::thread::sleep(std::time::Duration::from_millis(5)); } let (pid, h) = found.unwrap(); assert!(pid != id && crate::also_tied(id, "nothing.exe").is_none());
-        let mut p = Proc { child: c, next: Some(h), id: pid, old: true }; assert_eq!(p.ended(), (None, false)); while p.ended().0.is_none() { assert!(t.elapsed().as_secs() < 20); std::thread::sleep(std::time::Duration::from_millis(50)); } assert!(p.ended().0.unwrap().success());
+        let mut p = Proc { child: c, next: Some(h), id: pid, old: true, time: 20 }; assert_eq!(p.ended(), (None, false)); while p.ended().0.is_none() { assert!(t.elapsed().as_secs() < 20); std::thread::sleep(std::time::Duration::from_millis(50)); } assert!(p.ended().0.unwrap().success());
     }
     #[test] fn unpacks_once_and_again_after_an_update() {
         use std::io::Write; let d = std::env::temp_dir().join(format!("crossbar-xbox-{}", std::process::id())); let _ = fs::remove_dir_all(&d); fs::create_dir_all(&d).unwrap(); let (p, to) = (d.join(PACK), d.join("x"));

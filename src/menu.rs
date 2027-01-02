@@ -248,6 +248,7 @@ impl Menu {
     /// Builds the menu again after the profile, picture or motto changed.
     pub fn refresh(&mut self) { self.build(); }
     pub fn typing(&self) -> bool { self.typing.open }
+    pub fn quiet(&self) -> bool { self.note_t <= 0. }
     pub fn say(&mut self, s: &str) { self.note = s.into(); self.note_t = 4.5; }
     /// Keeps the message until the opening animation is over.
     pub fn hold_note(&mut self) { self.note_t += 4.; }

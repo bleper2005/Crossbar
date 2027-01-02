@@ -28,6 +28,8 @@ bool crossbar_hosted(void);
 void crossbar_take_window(SDL_Window *window);
 // A message for the person who plays. Crossbar shows it when the game ends.
 void crossbar_say(const char *message);
+// The same for something that went wrong. Before the game runs, it is the end.
+void crossbar_error(const char *message);
 // The finished picture is in the current framebuffer, not on the screen yet.
 void crossbar_picture_done(SDL_Window *window);
 // The controller setup of Crossbar.
