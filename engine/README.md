@@ -9,6 +9,7 @@ What the patch changes:
 - Creates a profile at the first start (`--first_profile_name`)
 - Changes what the buttons of the controller do, with working dead zones and weaker vibration (`--pad_setup`), and can use patches from any folder (`--patch_folder`)
 - A cheat menu for the campaigns of Black Ops and Modern Warfare 2 (Back + D-pad up)
+- Crossbar Live for games (`--local_live`, `--live_folder`): the friends list, leaderboards and a few words over the game. The engine itself never goes online, it only shares a folder with Crossbar
 
 ## Build
 
