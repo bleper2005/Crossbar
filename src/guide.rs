@@ -53,11 +53,11 @@ impl Menu {
         if let Some(i) = now { if self.cheats(i) && g.get(i).is_some_and(|g| has_cheats(g.id)) { main.push(it("cheat", "Cheat Menu", String::new(), Act::CheatsNow)); } main.push(if self.guide.snapped { it("camera", "Picture Saved", String::new(), Act::None).id("snap") } else { it("camera", "Take a Picture", String::new(), Act::Snap).id("snap") }); }
         let (s, _, n) = self.score(); let mut me = it("user", if ps { "Profile" } else { "Gamer Profile" }, self.lib.gamertag.clone(), Act::Open).id("me"); let t: u64 = self.cfg.played.values().sum();
         me.kids = vec![it("user", "Name", if self.lib.gamertag.is_empty() { "Player".into() } else { self.lib.gamertag.clone() }, Act::None), it("words", "Motto", if self.cfg.motto.is_empty() { "None".into() } else { self.cfg.motto.clone() }, Act::None), it("gold", "Gamerscore", s.to_string(), Act::None), it("trophies", "Achievements", n.to_string(), Act::None), it("clock", "Time Played", spent(t), Act::None)];
-        if !ps { main.push(me.clone()); } if now.is_some() { main.push(if ps { it("power", "Quit Game", String::new(), Act::Ask(Box::new(Act::Leave))) } else { it("screen", self.leave_name(), String::new(), Act::Ask(Box::new(Act::Leave))) }); }
+        let friends = it("friends", "Crossbar Live", self.live_words(), Act::Live).id("live"); if !ps || now.is_some() { main.push(friends.clone()); } if !ps { main.push(me.clone()); } if now.is_some() { main.push(if ps { it("power", "Quit Game", String::new(), Act::Ask(Box::new(Act::Leave))) } else { it("screen", self.leave_name(), String::new(), Act::Ask(Box::new(Act::Leave))) }); }
         let mut games: Vec<Item> = g.iter().enumerate().filter(|(i, _)| Some(*i) != now).take(12).map(|(i, x)| Item::new(Pic::Cover(i), x.name.clone(), "", if now.is_some() { Act::Ask(Box::new(Act::Switch(i))) } else { Act::Switch(i) }).id(x.file())).collect(); if games.is_empty() { games.push(it("disc", "No other games", String::new(), Act::None)); }
         let mut set = vec![it("music", "Menu Music", vol(if ps { self.cfg.music } else { self.cfg.music360 }), Act::Setting(Set::Music)), it("speaker", "Menu Sounds", vol(self.cfg.sounds), Act::Setting(Set::Sounds)), it("clock", "Clock", if self.cfg.clock24 { "24 hours" } else { "12 hours" }.into(), Act::Setting(Set::Clock))];
         let off = it("power", if ps { "Turn Off System" } else { "Turn Off" }, String::new(), Act::Ask(Box::new(Act::TurnOff))); let tab = |name, icon, v| Tab { name, icon, first: first(v) };
-        if ps { if main.is_empty() { main.push(it("disc", "No games found", String::new(), Act::None)); } if now.is_none() { main.extend(games.clone()); } else { let mut f = it("game", "Other Games", String::new(), Act::Open).id("games"); f.kids = games; main.insert(main.len() - 1, f); } return vec![tab("Users", "user", vec![me, off]), tab("Settings", "settings", set), tab("Game", "game", main)]; }
+        if ps { if main.is_empty() { main.push(it("disc", "No games found", String::new(), Act::None)); } if now.is_none() { main.extend(games.clone()); } else { let mut f = it("game", "Other Games", String::new(), Act::Open).id("games"); f.kids = games; main.insert(main.len() - 1, f); } return vec![tab("Users", "user", vec![me, friends, off]), tab("Settings", "settings", set), tab("Game", "game", main)]; }
         set.push(off); vec![tab("Games", "game", games), tab("Xbox Guide", "orb", main), tab("Settings", "settings", set)]
     }
     fn leave_name(&self) -> &'static str { ["Quit Game", "Xbox Dashboard", "Return to Dashboard", "Return to Aurora", "Exit to XeXMenu"][match self.dash { 0 => 0, 1..=5 => 1, d => d - 4 }] }
@@ -92,7 +92,7 @@ impl Menu {
     fn run_guide(&mut self, a: Act) -> Option<Do> {
         match a {
             Act::Snap => { self.sounds.push(Snd::Enter); return Some(Do::Snap); }
-            Act::Resume => return self.shut(false), Act::CheatsNow => return self.shut(true),
+            Act::Live => self.open_live(), Act::Resume => return self.shut(false), Act::CheatsNow => return self.shut(true),
             Act::Stay => { self.guide.leaf.pop(); self.guide.page_a = 0.; self.sounds.push(Snd::Back); }
             Act::Open | Act::Ask(_) | Act::Setting(_) => self.push_leaf(a),
             Act::Pick(s, v) => { self.apply(s, v); self.guide.leaf.pop(); let (t, l) = (self.guide.tab, self.guide.tabs[self.guide.tab].first.sel); self.guide.tabs = self.guide_tabs(); self.guide.tabs[t].first.sel = l; self.guide.tabs[t].first.pos = l as f32; self.guide.page_a = 0.; self.build(); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
@@ -117,7 +117,7 @@ impl Menu {
     pub(super) fn guide_only(&self, g: &mut Gfx, art: &mut Art, b: &mut Batch, w: f32) -> Option<Globals> {
         if self.phase != Phase::Gone || !self.playing || !self.guide.in_game() { return None; }
         b.add(WHITE, [0., 0., w, 720.], Look::color([0., 0., 0., 1.])); if let Some(t) = self.guide.shot { let (a, c) = g.get(t); let v = (1. - 720. / w * a / c).max(0.) / 2.; b.add(t, [0., 0., w, 720.], Look { uv: [0., v, 1., 1. - v], ..Look::alpha(1.) }); }
-        self.draw_guide(g, art, b, w); Some(Globals { view: [w, 720., self.time, 0.], ..Default::default() })
+        self.draw_guide(g, art, b, w); if self.page_live.a > 0. { self.draw_live(g, art, b, w); self.draw_typing(g, art, b, w, ease(self.typing.a)); } Some(Globals { view: [w, 720., self.time, 0.], ..Default::default() })
     }
     pub(super) fn draw_guide(&self, g: &mut Gfx, art: &mut Art, b: &mut Batch, w: f32) {
         if !self.guide.seen() || self.guide.tabs.is_empty() { return; }

@@ -4,7 +4,7 @@ use sha1::{Digest, Sha1};
 use std::{fs::{self, File}, io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 #[derive(Clone, Default)]
-pub struct Achievement { pub name: String, pub text: String, pub score: u32, pub done: bool, pub when: u64, /** only the day is known */ pub day: bool, /** the badge as a PNG, once it was earned */ pub badge: Vec<u8> }
+pub struct Achievement { /** its number in the game */ pub id: u32, pub name: String, pub text: String, pub score: u32, pub done: bool, pub when: u64, /** only the day is known */ pub day: bool, /** the badge as a PNG, once it was earned */ pub badge: Vec<u8> }
 #[derive(Clone, Default)]
 pub struct Save { pub name: String, pub path: PathBuf, pub size: u64, pub when: u64 }
 #[derive(Clone, Default)]
@@ -93,7 +93,7 @@ fn gpd(p: &Path) -> Option<Gpd> {
             1 if id < 1 << 32 && len > 28 => {
                 let s = utf16(&b[28..]); let mut s = s.split('\0'); let (name, done_text, todo) = (s.next().unwrap_or(""), s.next().unwrap_or(""), s.next().unwrap_or(""));
                 let fl = be32(b, 16); let done = fl & 0x20000 != 0; want.push(be32(b, 8) as u64); let shown = done || fl & 8 != 0;
-                g.list.push(Achievement { name: if shown { name.into() } else { "Secret achievement".into() }, text: if done { done_text.into() } else if shown { todo.into() } else { "Keep playing to find out".into() },
+                g.list.push(Achievement { id: id as u32, name: if shown { name.into() } else { "Secret achievement".into() }, text: if done { done_text.into() } else if shown { todo.into() } else { "Keep playing to find out".into() },
                     score: be32(b, 12), done, when: filetime(be64(b, 20)), badge: vec![], day: false });
             }
             2 if b.starts_with(b"\x89PNG") => { badges.insert(id, b); }

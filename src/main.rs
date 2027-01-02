@@ -1,7 +1,7 @@
 //! Crossbar: a console style menu for games of the Xbox 360 (in Xenia) and the original Xbox (in Cxbx-Reloaded).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod disk;
-mod config; mod gfx; mod icons; mod library; mod menu; mod patches; mod pics; mod profile; mod report; mod saves; mod shortcut; mod sound; mod stfs; mod text; mod tune; mod update; mod usb; mod xbox; mod xemu;
+mod config; mod gfx; mod icons; mod library; mod live; mod menu; mod patches; mod pics; mod profile; mod report; mod saves; mod shortcut; mod sound; mod stfs; mod text; mod tune; mod update; mod usb; mod xbox; mod xemu;
 use config::Config; use gfx::{Batch, Gfx, Image, WHITE}; use library::Library; use menu::{Do, Key, Menu};
 use std::{path::{Path, PathBuf}, process::Child, sync::{mpsc, Arc}, time::{Duration, Instant}};
 use winit::{application::ApplicationHandler, event::{ElementState, WindowEvent}, event_loop::{ActiveEventLoop, ControlFlow, EventLoop}, keyboard::{Key as K, NamedKey}, window::{Fullscreen, Window, WindowId}};
@@ -54,7 +54,7 @@ fn change_profile(m: &mut Menu, g: &mut Gfx, t: &Tiles, dir: &Path, d: Do) -> St
     let p = m.lib.profile.clone();
     match d {
         Do::Rename(n) => match profile::rename(&p, dir, &n) { Ok(()) => { m.lib.gamertag = n; m.refresh(); "Name changed".into() } Err(e) => format!("Name not changed: {e}") },
-        Do::Picture(i) => match profile::picture(&p, dir, &t.all[i].1) { Ok(()) => { Tiles::me(g, m); "Picture changed".into() } Err(e) => format!("Picture not changed: {e}") },
+        Do::Picture(i) => match profile::picture(&p, dir, &t.all[i].1) { Ok(()) => { Tiles::me(g, m); m.cfg.pic = profile::OWN.iter().position(|o| o.0 == t.all[i].0).map_or(0, |n| n as u32 + 1); "Picture changed".into() } Err(e) => format!("Picture not changed: {e}") },
         _ => String::new(),
     }
 }
@@ -104,6 +104,13 @@ fn launch(m: &Menu, i: usize, dir: &Path, host: usize, size: (u32, u32), pads: u
     let g = &m.lib.games[i]; if !g.old { return start_game(&m.cfg, &g.iso, dir, host, m.cheats(i), &extras(m, i)).map(|c| xbox::Proc::new(c, false)); }
     let s = xbox::Start { home: &m.cfg.home, pack: &dir.join("engine").join(xbox::PACK), iso: &g.iso, id: g.id, name: &g.name, host, size, pads, set: m.cfg.tuned.get(&g.file()), all: &m.cfg.pad, more: &m.cfg.extra_args_xbox }; let f = xemu::find(&m.cfg.home);
     if xemu::chosen(&f, s.set, !xbox::saves_in(&xbox::all_saves(s.home), s.id).is_empty()) { xemu::start(&s, &f).map(|c| xbox::Proc::new(c, false).patient()) } else { xbox::start(&s).map(|c| xbox::Proc::new(c, true)) }
+}
+/// What friends see: the game and the picture.
+fn here(m: &Menu, game: Option<usize>) -> live::Here { live::Here { playing: game.and_then(|i| m.lib.games.get(i)).map(|g| live::Playing { id: g.id, name: g.disc_name.clone() }), pic: m.cfg.pic, motto: m.cfg.motto.clone(), hidden: false } }
+/// All achievements, also the ones of the real Xbox profile. Names that the person gave their games stay here.
+fn earned(m: &Menu) -> Vec<live::Game> {
+    let mut v: Vec<live::Game> = vec![]; for g in &m.lib.games { let p = g.points(); if p.3 == 0 || v.iter().any(|x| x.id == g.id) { continue; } v.push(live::Game { id: g.id, name: g.disc_name.clone(), total: p.3 as u32, max: p.1, played: g.played as i64, got: g.achievements.iter().filter(|a| a.done).map(|a| (a.id, a.score, a.when as i64)).collect(), done: p.2 as u32, score: p.0 }); }
+    for x in &m.lib.xbox.games { if let Ok(id) = u32::from_str_radix(&x.id, 16) { if x.all > 0 && !v.iter().any(|g| g.id == id) { v.push(live::Game { id, name: x.name.clone(), total: x.all as u32, max: x.max, done: x.unlocked as u32, score: x.score, ..Default::default() }); } } } v
 }
 /// The whole screen the window is on, or a window.
 fn whole(window: bool) -> Option<Fullscreen> { (!window).then_some(Fullscreen::Borderless(None)) }
@@ -177,7 +184,7 @@ fn quit_buttons() -> bool { (0..4).any(|i| unsafe { let mut s: XINPUT_STATE = st
 const HOLD: u32 = WM_APP + 0x50; const CHEATS: u32 = WM_APP + 0x51;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 struct App {
-    dir: PathBuf, /** updates come from here instead of GitHub, for tests */ from: String, cfg: Config, win: Option<Arc<Window>>, gfx: Option<Gfx>, art: text::Art, batch: Batch, menu: Option<Menu>, covers: Covers, sound: sound::Sound, silent: bool, hidden: bool,
+    live: live::Live, live_rev: u64, dir: PathBuf, /** updates come from here instead of GitHub, for tests */ from: String, cfg: Config, win: Option<Arc<Window>>, gfx: Option<Gfx>, art: text::Art, batch: Batch, menu: Option<Menu>, covers: Covers, sound: sound::Sound, silent: bool, hidden: bool,
     rx: mpsc::Receiver<News>, tx: mpsc::Sender<News>, last: Instant, /** which game ended last, and how */ ended: Option<(PathBuf, String)>, /** the game's picture behind the open Guide */ snap: Option<Image>, /** games that ended since the library was last read */ played: Vec<PathBuf>, /** the game of the shortcut that started Crossbar */ begin: Option<String>, /** last look for a shortcut */ asked: Instant, pads: Option<gilrs::Gilrs>, held: Option<(Key, Instant)>, stick: Option<Key>, focus: bool,
     game: Option<(xbox::Proc, usize, Instant)>, want: Option<(usize, Instant)>, combo: Option<Instant>, isos: Vec<PathBuf>, look: Instant, end: Option<Instant>, frames: u32, stop_after: Option<Instant>, cursor: Instant, quit_after: Option<f32>, press: Option<Instant>, tiles: Tiles, part: Option<usize>, closing: bool, first: u32, job: Option<usb::Job>, start: Instant, told: u64, keys: Vec<(f32, Key)>,
     /// the Xbox button, and the way back into the game: (with the cheat menu, since)
@@ -206,7 +213,7 @@ impl App {
             Some(Do::Patches(id)) => { let (h, tx) = (m.cfg.home.clone(), self.tx.clone()); std::thread::spawn(move || { let _ = tx.send(News::Patches(patches::fetch(&h, id, &update::get).map_err(|e| e.to_string()))); }); }
             Some(Do::Discord) => if !self.hidden { if let Err(e) = std::process::Command::new("explorer.exe").arg("https://discord.gg/CGwVmkdeP6").spawn() { m.say(&format!("Windows could not open it: {e}")); } else if let Some(w) = &self.win { w.set_minimized(true); } }
             Some(Do::Quit) => self.end = Some(Instant::now()),
-            Some(d @ (Do::Rename(_) | Do::Picture(_))) => if let Some(g) = &mut self.gfx { let t = change_profile(m, g, &self.tiles, &self.dir, d); m.say(&t); },
+            Some(d @ (Do::Rename(_) | Do::Picture(_))) => if let Some(g) = &mut self.gfx { let t = change_profile(m, g, &self.tiles, &self.dir, d); m.cfg.save(); m.say(&t); },
             Some(Do::UsbFind) => look_usb(m, &self.dir, &self.tx, false),
             Some(Do::UsbLoad(v)) => match usb::Job::start(&loader(&m.cfg, &self.dir), &m.cfg.folder(0), v, m.cfg.usb_speed, m.cfg.usb_check) { Ok(j) => { self.job = Some(j); self.load(); if let Some(m) = &mut self.menu { m.usb_started(); } } Err(e) => m.usb_over(Err(e)) },
             Some(Do::UsbCancel) => { if let Some(mut j) = self.job.take() { j.cancel(); } m.cfg.unfinished = PathBuf::new(); m.cfg.save(); m.usb_over(Ok("Loading cancelled".into())); }
@@ -218,6 +225,11 @@ impl App {
         }
     }
     fn look_for_updates(&self, wait: u64, asked: bool) { let (dir, from, tx) = (self.dir.clone(), self.from.clone(), self.tx.clone()); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(wait)); let _ = tx.send(News::Update(update::check(&dir, &from), asked)); }); }
+    /// Questions for Crossbar Live and its news.
+    fn friends(&mut self) {
+        let Some(m) = &mut self.menu else { return }; if let Some(s) = self.live.news(self.live_rev) { self.live_rev = s.rev; for (t, _) in &s.say { println!("live: {t}"); } let new = s.joined && !m.live.joined; m.live_news(s); if new { self.live.ask(live::Ask::Earned(earned(m))); } }
+        for a in std::mem::take(&mut m.asks) { self.live.ask(a); } self.live.here(here(m, self.game.as_ref().filter(|_| self.part.is_some()).map(|g| g.1)), m.live_open());
+    }
     fn front(&self) -> bool { self.hidden || unsafe { GetForegroundWindow() == self.hwnd() } }
     fn guide_open(&self) -> bool { self.menu.as_ref().is_some_and(|m| m.guide.open) }
     /// The Xbox button: over a game or over the menu.
@@ -257,7 +269,7 @@ impl App {
         while let Ok(n) = self.rx.try_recv() { let (Some(g), Some(m)) = (&mut self.gfx, &mut self.menu) else { return }; match n { News::Library(l) => { let (played, at) = (std::mem::take(&mut self.played), saves::Places::new(&l, &m.cfg.home, &m.cfg.usb_folders)); let v: Vec<saves::Mine> = l.games.iter().filter(|g| m.cfg.backups && played.contains(&g.iso)).flat_map(|g| g.saves.iter().filter(|s| s.size < 300_000_000).map(|s| saves::mine(g, s))).collect();
                 if !v.is_empty() { std::thread::spawn(move || for s in v { match saves::automatic(&at, &s, 8) { Ok(true) => println!("save backed up: {}", s.game), Ok(false) => {} Err(saves::Trouble::Failed(e)) => println!("automatic backup: {e}"), Err(_) => {} } }); }
                 // the numbers of the games may change
-            let now = |i: usize, m: &Menu| m.lib.games.get(i).map(|g| g.iso.clone()); let (a, b) = (self.game.as_ref().and_then(|g| now(g.1, m)), self.want.and_then(|w| now(w.0, m))); m.set_library(l); let find = |p: Option<PathBuf>, m: &Menu| p.and_then(|p| m.lib.games.iter().position(|g| g.iso == p));
+            let now = |i: usize, m: &Menu| m.lib.games.get(i).map(|g| g.iso.clone()); let (a, b) = (self.game.as_ref().and_then(|g| now(g.1, m)), self.want.and_then(|w| now(w.0, m))); m.set_library(l); if m.live.joined { self.live.ask(live::Ask::Earned(earned(m))); } let find = |p: Option<PathBuf>, m: &Menu| p.and_then(|p| m.lib.games.iter().position(|g| g.iso == p));
             if let (Some(i), Some(g)) = (find(a, m), &mut self.game) { g.1 = i; } if let (Some(i), Some(w)) = (find(b, m), &mut self.want) { w.0 = i; } } News::Art(a) => { self.covers.add(g, a); self.covers.put(m); self.tiles.put(g, m, &self.covers); } News::Dropped(p, game) => { if m.dropped(p, game) { m.cfg.save(); self.look = Instant::now() - Duration::from_secs(60); } } News::Look(p, i) => { let t = i.map(|i| (g.load(&i, true), i.w as f32 / i.h.max(1) as f32)); m.look(&p, t); } News::Shortcut(r) => match r { Ok(p) => { println!("shortcut: {}", p.display()); m.say("The shortcut is on your desktop"); } Err(e) => { println!("shortcut: {e}"); m.say(&format!("The shortcut could not be made: {e}")); } }, News::Snapped(r) => { match &r { Ok(p) => println!("picture saved: {}", p.display()), Err(e) => { println!("picture: {e}"); m.say(&format!("The picture could not be saved: {e}")); } } } News::Usb(r, s, quiet) => m.usb_found(r, s, quiet), News::Folder(p, v) => m.walked(p, v),
             News::Saves(j, r) => { let ok = r.is_ok(); println!("saves: {r:?}"); m.job_over(j, r); if ok { load_library(&m.cfg, self.tx.clone(), self.dir.join("Pictures")); if !m.usb.drives.is_empty() { look_usb(m, &self.dir, &self.tx, true); } } }
             News::Patches(r) => m.patches_over(r),
@@ -336,7 +348,7 @@ impl ApplicationHandler for App {
             WindowEvent::DroppedFile(p) => self.dropped(p),
             WindowEvent::Focused(f) => { self.focus = f; self.held = None; if let (true, Some(p), false) = (f, self.part, self.menu.as_ref().is_some_and(|m| m.guide.seen())) { unsafe { SetFocus(p as HWND); } } }
             WindowEvent::CursorMoved { .. } => { self.cursor = Instant::now(); if let Some(w) = &self.win { w.set_cursor_visible(true); } }
-            WindowEvent::KeyboardInput { event, .. } if self.game.is_none() && self.menu.as_ref().is_some_and(|m| m.typing()) && event.state == ElementState::Pressed && !matches!(event.logical_key, K::Named(NamedKey::Escape | NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::ArrowLeft | NamedKey::ArrowRight)) => match &event.logical_key {
+            WindowEvent::KeyboardInput { event, .. } if (self.game.is_none() || self.guide_open()) && self.menu.as_ref().is_some_and(|m| m.typing()) && event.state == ElementState::Pressed && !matches!(event.logical_key, K::Named(NamedKey::Escape | NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::ArrowLeft | NamedKey::ArrowRight)) => match &event.logical_key {
                 K::Named(NamedKey::Backspace) => self.key(Key::Erase, false), K::Named(NamedKey::Enter) => self.key(Key::Done, false),
                 _ => if let (Some(m), Some(t)) = (&mut self.menu, &event.text) { for c in t.chars().filter(|c| !c.is_control()) { m.type_char(c); } } },
             WindowEvent::KeyboardInput { event, .. } if !event.repeat && (self.game.is_none() || self.guide_open()) => {
@@ -360,13 +372,13 @@ impl ApplicationHandler for App {
             _ => {}
         }
     }
-    fn exiting(&mut self, _: &ActiveEventLoop) { self.stop_loading(); }
+    fn exiting(&mut self, _: &ActiveEventLoop) { self.stop_loading(); self.live.close(); }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let shown = self.part.is_some(); while self.keys.first().is_some_and(|k| if k.0 < 1000. { self.start.elapsed().as_secs_f32() > k.0 } else { shown && self.seen.elapsed().as_secs_f32() > k.0 - 1000. }) { let k = self.keys.remove(0); if k.1 == Key::Guide { self.guide(); } else { self.key(k.1, false); } }
         if self.button.as_ref().is_some_and(|b| b.presses.swap(0, std::sync::atomic::Ordering::Relaxed) > 0) { self.guide(); }
         if self.hidden && self.job.is_some() && self.told != self.start.elapsed().as_secs() { self.told = self.start.elapsed().as_secs(); if let Some(l) = self.menu.as_ref().and_then(|m| m.loading.as_ref()) { println!("{} s: {} {:.1}% left {:?} checking {}", self.told, l.name, l.bar * 100., l.left.map(|x| x.round()), l.checking); } }
         if self.press.is_some_and(|p| Instant::now() > p) { self.press = None; for _ in 0..self.first { self.key(Key::Down, false); } self.key(Key::Enter, false); }
-        self.pads(); self.news(); self.load(); self.game(el);
+        self.pads(); self.news(); self.friends(); self.load(); self.game(el);
         if let Some((k, t)) = self.held { if Instant::now() >= t { self.held = Some((k, Instant::now() + Duration::from_millis(85))); self.key(k, true); } }
         let asleep = self.menu.as_ref().is_none_or(|m| m.asleep()); let small = self.win.as_ref().is_some_and(|w| w.is_minimized() == Some(true));
         // while a game runs nothing is drawn; in the background only a few pictures per second
@@ -381,14 +393,16 @@ fn save_rgba(i: &Image, p: &Path) { let mut e = png::Encoder::new(std::io::BufWr
 /// Test without a window or sound: plays key presses and saves pictures.
 /// steps: u d l r a b y = keys, w<seconds> = wait, s:<name> = picture, f:<name>:<count> = pictures of the next frames, g = game ended, p = Guide over a running game (--shot picture), h = the Xbox button
 /// --film <file.mp4>: every frame of the waits at 60 per second, and the sounds with their frame (needs ffmpeg)
-fn pictures(cfg: Config, settings: &Path, dir: &Path, size: (u32, u32), steps: &str, shot_of: Option<PathBuf>, film: Option<String>) {
+fn pictures(server: Option<String>, cfg: Config, settings: &Path, dir: &Path, size: (u32, u32), steps: &str, shot_of: Option<PathBuf>, film: Option<String>) {
     let mut g = Gfx::new(None, size).unwrap(); println!("{}", g.adapter); let mut lib = library::scan(&cfg.sources(), &cfg.data(), settings); if film.is_some() { for x in &mut lib.games { x.played = cfg.last.get(&x.file()).copied().unwrap_or(0); } }
     for x in &lib.games { println!("{} | {:08X} | {} achievements, {} done | {} saves", x.name, x.id, x.achievements.len(), x.achievements.iter().filter(|a| a.done).count(), x.saves.len()); }
     println!("gamertag found: {}", !lib.gamertag.is_empty() && lib.gamertag != "Player"); let cfg_home = cfg.home.clone(); let mut c = Covers::default(); for x in &lib.games { let (a, b) = pics::artwork(&cfg_home, &x.iso); println!("art {:?} {:?}", a.as_ref().map(|a| (a.w, a.h)), b.as_ref().map(|a| (a.w, a.h))); c.add(&mut g, (x.iso.clone(), a, b)); }
     let mut m = Menu::new(cfg, lib); m.fixes = update::games(dir); c.put(&mut m); let mut ti = Tiles { own: tiles(&dir.join("Pictures")), all: vec![] }; ti.put(&mut g, &mut m, &c); let mut a = text::Art::new(1.); let mut b = Batch::default(); 
     let mut film = film.map(|f| std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", size.0, size.1), "-r", "60", "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "10", "-threads", "2", "-pix_fmt", "yuv420p", &f]).stdin(std::process::Stdio::piped()).spawn().unwrap()); let mut frame = 0;
     let mut look = |m: &Menu, g: &mut Gfx| { let gl = m.draw(g, &mut a, &mut b); g.picture(&gl, &b, m.cfg.sparkles) };
+    let mut live = server.map(|s| live::Live::new(&cfg_home, &s)); let mut rev = 0;
     for s in steps.split_whitespace() {
+        if let ("n", Some(l)) = (s, &mut live) { for a in std::mem::take(&mut m.asks) { println!("asks {a:?}"); l.ask(a); } l.ask(live::Ask::Earned(earned(&m))); l.here(here(&m, None), false); l.ask(live::Ask::Now); let t = Instant::now(); while !l.idle() && t.elapsed().as_secs() < 20 { std::thread::sleep(Duration::from_millis(10)); } if let Some(s) = l.news(rev) { rev = s.rev; println!("live says {:?}, joined {}, ok {}", s.say, s.joined, s.ok); m.live_news(s); } continue; }
         let k = match s { "u" => Key::Up, "d" => Key::Down, "l" => Key::Left, "r" => Key::Right, "a" => Key::Enter, "b" => Key::Back, "y" => Key::Options, "lt" => Key::TabLeft, "rt" => Key::TabRight, "x" => Key::Erase, "st" => Key::Done, "h" => Key::Guide, "P" => { m.setup.pad = Some(menu::PadNow { name: "Xbox Wireless Controller".into(), down: std::array::from_fn(|i| i == 0 || i == 5), sticks: [0.07, -0.04, 0., 0.9], triggers: [0., 0.62] }); continue; } "g" => { m.game_over(); continue; }
             "p" => { m.playing = true; if !m.asleep() { println!("no game is running"); } let t = shot_of.as_ref().and_then(|p| profile::load(p)).map(|i| menu::Shot(g.load(&i, false))); m.guide_over(0, t); continue; }
             _ => { if let Some(t) = s.strip_prefix("z:") { let (seed, n) = t.split_once(':').unwrap(); random_keys(&mut m, &mut g, seed.parse().unwrap(), n.parse().unwrap()); } else if let Some(t) = s.strip_prefix('w') { for _ in 0..(t.parse::<f32>().unwrap() * 60.).round() as u32 { m.tick(1. / 60.); if let Some(f) = &mut film { use std::io::Write; f.stdin.as_mut().unwrap().write_all(&look(&m, &mut g).px).unwrap(); for s in m.sounds.drain(..) { println!("sound {frame} {s:?}"); } frame += 1; } } } else if let Some(n) = s.strip_prefix("s:") { save_png(&look(&m, &mut g), &dir.join(format!("{n}.png"))); } else if let Some(n) = s.strip_prefix("f:") { let (n, c) = n.split_once(':').unwrap(); for i in 0..c.parse::<u32>().unwrap() { m.tick(1. / 60.); save_png(&look(&m, &mut g), &dir.join(format!("{n}{i:02}.png"))); } } continue; } };
@@ -426,7 +440,7 @@ static ONLY: std::sync::atomic::AtomicPtr<std::ffi::c_void> = std::sync::atomic:
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect(); let get = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
     let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default(); let mut cfg = Config::load(get("--config").map(PathBuf::from).unwrap_or(dir.join("crossbar.json")));
-    if let Some(out) = get("--pictures") { let mut f = PathBuf::from(&out); std::fs::create_dir_all(&f).unwrap(); let s = get("--size").and_then(|s| { let (a, b) = s.split_once('x')?; Some((a.parse().ok()?, b.parse().ok()?)) }).unwrap_or((1920, 1080)); if let Some(c) = get("--dash") { cfg.dash = c.parse().unwrap(); } if let Some(c) = get("--colour") { cfg.colour = c.parse().unwrap(); cfg.daylight = false; } cfg.intro = args.iter().any(|a| a == "--intro"); let real = std::mem::take(&mut cfg.file); f = f.canonicalize().unwrap(); pictures(cfg, &real, &f, s, &get("--steps").unwrap_or("w1 s:menu".into()), get("--shot").map(PathBuf::from), get("--film")); return; }
+    if let Some(out) = get("--pictures") { let mut f = PathBuf::from(&out); std::fs::create_dir_all(&f).unwrap(); let s = get("--size").and_then(|s| { let (a, b) = s.split_once('x')?; Some((a.parse().ok()?, b.parse().ok()?)) }).unwrap_or((1920, 1080)); if let Some(c) = get("--dash") { cfg.dash = c.parse().unwrap(); } if let Some(c) = get("--colour") { cfg.colour = c.parse().unwrap(); cfg.daylight = false; } cfg.intro = args.iter().any(|a| a == "--intro"); let real = std::mem::take(&mut cfg.file); f = f.canonicalize().unwrap(); pictures(get("--live"), cfg, &real, &f, s, &get("--steps").unwrap_or("w1 s:menu".into()), get("--shot").map(PathBuf::from), get("--film")); return; }
     if let Some(p) = get("--icon") { let b = icons::svg("game").replace("</defs>", r##"</defs><rect width="96" height="96" rx="20" fill="#1b2f86"/><path d="M0 62C30 40 60 78 96 48V76a20 20 0 0 1-20 20H20A20 20 0 0 1 0 76z" fill="#4a6be0"/><path d="M0 70C34 50 62 82 96 58" fill="none" stroke="#a9bcff" stroke-width="2"/>"##); save_rgba(&text::svg(&b, 256), Path::new(&p)); return; }
     if args.iter().any(|a| a == "--check") { // silent: opens the sound output at volume 0 and lists controllers
         let mut s = sound::Sound::new(false); s.update(0., 0., false); std::thread::sleep(Duration::from_millis(1200)); println!("sound output: {}", s.state());
@@ -443,7 +457,7 @@ fn main() {
         if std::process::Command::new(dir.join("Crossbar.exe")).args(&args).spawn().is_ok() { return; } } }
     let _ = std::fs::create_dir_all(cfg.folder(0));
     let (tx, rx) = mpsc::channel(); let now = Instant::now();
-    let mut app = App { dir, from, cfg, win: None, gfx: None, art: text::Art::new(1.), batch: Batch::default(), menu: None, covers: Covers::default(), sound: sound::Sound::new(hidden), silent: hidden, hidden, rx, tx, last: now, ended: None, snap: None, played: vec![], begin: get("--start"), asked: now, pads: gilrs::GilrsBuilder::new().with_default_filters(false).build().ok(), held: None, stick: None, focus: true,
+    let mut app = App { live: live::Live::new(&cfg.home, &get("--live").unwrap_or(live::SERVER.into())), live_rev: 0, dir, from, cfg, win: None, gfx: None, art: text::Art::new(1.), batch: Batch::default(), menu: None, covers: Covers::default(), sound: sound::Sound::new(hidden), silent: hidden, hidden, rx, tx, last: now, ended: None, snap: None, played: vec![], begin: get("--start"), asked: now, pads: gilrs::GilrsBuilder::new().with_default_filters(false).build().ok(), held: None, stick: None, focus: true,
         game: None, want: None, combo: None, isos: vec![], look: now, end: None, frames: 0, stop_after: get("--seconds").and_then(|s| s.parse().ok()).map(|s| now + Duration::from_secs_f32(s)), cursor: now, quit_after: None, press: None, tiles: Tiles::default(), part: None, closing: false, first: get("--game").and_then(|s| s.parse().ok()).unwrap_or(0), job: None, start: now, told: 0, keys: get("--keys").iter().flat_map(|s| s.split_whitespace()).filter_map(|s| { let (t, k) = s.split_once(':')?; Some((t.parse().ok()?, match k { "u" => Key::Up, "d" => Key::Down, "a" => Key::Enter, "b" => Key::Back, "x" => Key::Erase, "l" => Key::Left, "r" => Key::Right, "y" => Key::Options, "h" => Key::Guide, _ => return None })) }).collect(),
         button: None, back: None, over: None, loud: now, seen: now, next: None, leave: None }; // --keys "5:d 6:a 1003:h": test key presses at those seconds, from 1000 on counted from the game's first picture
     if let (true, Some(p)) = (hidden, get("--drop")) { for p in p.split('|') { app.dropped(p.into()); } }

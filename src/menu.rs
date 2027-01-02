@@ -4,6 +4,7 @@ use crate::{saves::{self, Job, Trouble}, config::Config, gfx::*, pics, tune::{se
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
 #[path = "dash.rs"] mod dash; use dash::{DASHES, SHOWN};
 #[path = "shelf.rs"] mod shelf; use shelf::Shelf;
+#[path = "friends.rs"] mod friends;
 #[path = "guide.rs"] mod guide; pub use guide::Shot; use guide::Guide;
 #[path = "setup.rs"] mod setup; pub use setup::{PadNow, ALL}; use setup::Setup;
 
@@ -14,7 +15,7 @@ pub enum Snd { Move, Enter, Back, Panel, No, Start, Launch, /** another tab, cha
 #[derive(Clone, Copy, PartialEq)]
 pub enum Set { Dash, Colour, Daylight, Sparkles, Music, Sounds, Cheats, Clock, Intro, Window, Updates, Order, Backups }
 #[derive(Clone, PartialEq)]
-pub enum Act { None, /** look into a folder; empty = all drives */ Browse(PathBuf), IsoMenu(PathBuf), CopyIso(PathBuf), AddIso(PathBuf), DropIso(PathBuf), UseFolder(PathBuf), DropFolder(PathBuf), OpenFolder, /** of the original Xbox, for xemu */ SystemFiles, SystemInfo, SystemFolder, Update, Discord, /** copies or deletes saves; true = the question was answered */ Job(Box<Job>, bool), UsbSave(usize), UsbOther(usize), Kept(usize), Restores(usize, usize), /** asks first: what happens, the button, then this */ Sure(&'static str, &'static str, Box<Act>), Open, Play(usize), Setting(Set), GameInfo(usize), SaveInfo(usize, usize), TrophyInfo(usize, usize), XboxGame(usize), Profile, EditName, EditMotto, RenameGame(usize), /** the settings of a game; one of them; the choice for it */ Tune(usize), TuneOf(usize, usize), TuneTo(usize, usize, usize), TuneReset(usize), Report(usize), /** all buttons and keys */ Controls, /** the page of a game; play it from there */ GamePage, Start(usize), /** controller settings of a game or ALL; one of them; the choice (none = like all games) */ Pads(usize), PadOf(usize, usize), PadTo(usize, usize, Option<usize>), PadReset(usize), Buttons(usize), ButtonOf(usize, usize), ButtonTo(usize, usize, Option<usize>), PadTest, /** cheats and patches of a game */ Patches(usize), PatchGet(usize), Patch(usize, usize), CheatFor(usize), /** the questions of the first start */ Welcome, /** a favorite or not */ Fav(usize), /** the pictures taken in a game; what to do with the one that is shown */ Pics(usize), AllPics, /** on the Windows desktop */ Shortcut(usize), PicUse(bool), PicFile, PicDelete, /** the disc's artwork again */ ArtBack(usize), Snap, Picture(usize), Usb, Load(usize), Quit, Pick(Set, usize), /** only in the Guide */ Resume, Stay, Ask(Box<Act>), CheatsNow, Leave, Switch(usize), TurnOff }
+pub enum Act { None, /** look into a folder; empty = all drives */ Browse(PathBuf), IsoMenu(PathBuf), CopyIso(PathBuf), AddIso(PathBuf), DropIso(PathBuf), UseFolder(PathBuf), DropFolder(PathBuf), OpenFolder, /** the page with the friends */ Live, /** of the original Xbox, for xemu */ SystemFiles, SystemInfo, SystemFolder, Update, Discord, /** copies or deletes saves; true = the question was answered */ Job(Box<Job>, bool), UsbSave(usize), UsbOther(usize), Kept(usize), Restores(usize, usize), /** asks first: what happens, the button, then this */ Sure(&'static str, &'static str, Box<Act>), Open, Play(usize), Setting(Set), GameInfo(usize), SaveInfo(usize, usize), TrophyInfo(usize, usize), XboxGame(usize), Profile, EditName, EditMotto, RenameGame(usize), /** the settings of a game; one of them; the choice for it */ Tune(usize), TuneOf(usize, usize), TuneTo(usize, usize, usize), TuneReset(usize), Report(usize), /** all buttons and keys */ Controls, /** the page of a game; play it from there */ GamePage, Start(usize), /** controller settings of a game or ALL; one of them; the choice (none = like all games) */ Pads(usize), PadOf(usize, usize), PadTo(usize, usize, Option<usize>), PadReset(usize), Buttons(usize), ButtonOf(usize, usize), ButtonTo(usize, usize, Option<usize>), PadTest, /** cheats and patches of a game */ Patches(usize), PatchGet(usize), Patch(usize, usize), CheatFor(usize), /** the questions of the first start */ Welcome, /** a favorite or not */ Fav(usize), /** the pictures taken in a game; what to do with the one that is shown */ Pics(usize), AllPics, /** on the Windows desktop */ Shortcut(usize), PicUse(bool), PicFile, PicDelete, /** the disc's artwork again */ ArtBack(usize), Snap, Picture(usize), Usb, Load(usize), Quit, Pick(Set, usize), /** only in the Guide */ Resume, Stay, Ask(Box<Act>), CheatsNow, Leave, Switch(usize), TurnOff }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pic { Icon(&'static str), Cover(usize), Tile(usize), Me, /** the picture of an earned achievement: game, number */ Badge(usize, usize), /** the same for a game that is only in the Xbox profile */ Online(usize) }
 #[derive(Clone)]
@@ -49,7 +50,7 @@ pub struct Entry { pub path: PathBuf, pub name: String, pub size: u64, pub dir: 
 pub struct Loading { pub name: String, pub at: usize, pub of: usize, pub bar: f32, pub left: Option<f32>, pub checking: bool }
 
 /// The keyboard on the screen.
-struct Typing { title: &'static str, text: String, max: usize, row: usize, col: usize, shift: bool, name: bool, game: Option<String>, error: String, a: f32, open: bool }
+struct Typing { title: &'static str, text: String, max: usize, row: usize, col: usize, shift: bool, name: bool, game: Option<String>, /** for Crossbar Live */ live: Option<friends::Field>, error: String, a: f32, open: bool }
 const KEYS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.!"];
 /// Last row: name, first column, columns wide
 const WIDE: [(&str, usize, usize); 4] = [("Shift", 0, 2), ("Space", 2, 4), ("Delete", 6, 2), ("Done", 8, 2)];
@@ -57,6 +58,7 @@ const WIDE: [(&str, usize, usize); 4] = [("Shift", 0, 2), ("Space", 2, 4), ("Del
 pub struct Menu {
     cats: Vec<Cat>, cat: usize, cat_pos: f32, stack: Vec<List>, old: Option<List>, depth: f32, panel: Panel, info: Info,
     phase: Phase, clock: f32, pub time: f32, pub lib: Library, pub covers: Vec<Option<(TexId, TexId)>>, art_now: Option<usize>, art_a: f32, still: f32,
+    pub live: crate::live::Shared, /** questions for the server */ pub asks: Vec<crate::live::Ask>, page_live: friends::Page,
     pub sounds: Vec<Snd>, pub cfg: Config, pub pad: &'static str, colour: [f32; 3], light: f32, leaving: usize, list_a: f32, typing: Typing, pub me: Option<TexId>, pub tiles: Vec<(String, TexId)>, pub playing: bool, found: Vec<Found>, pub usb: saves::Usb, /** saves are being copied */ pub moving: bool, walk: Vec<(PathBuf, Vec<Entry>)>, slow: Option<f32>, pub fixes: crate::update::Games, /** a game that stopped by itself, until the menu tells it */ pub broke: Option<PathBuf>, looking: bool, pub loading: Option<Loading>, page: bool, page_a: f32, sure: bool, pub note: String, note_a: f32, note_t: f32,
     /// the menu that is shown now, and the change to another one
     pub dash: usize, /** the PS3 style with the boxes of the games, number 9 */ cov: bool, shelves: Vec<Shelf>, shelf: usize, shelf_pos: f32, sw: Option<f32>, inside: bool, page_in: f32, dialog: f32, tile_a: f32, tile_at: (usize, usize), badges: RefCell<HashMap<(u32, String), TexId>>, disk: RefCell<HashMap<&'static str, Option<(u64, u64)>>>, disk_t: f32,
@@ -97,7 +99,7 @@ impl Menu {
         let intro = cfg.intro; let (dash, cov) = Self::dash_of(&cfg); let cat = Self::home(dash);
         let mut m = Self { cats: vec![], cat, cat_pos: cat as f32, stack: vec![], old: None, depth: 0., panel: Panel { title: String::new(), pos: 0., rows: vec![], sel: 0, now: None, a: 0., open: false, before: 0, up: None },
             info: Info { pic: Pic::Icon("disc"), rows: vec![], text: String::new(), a: 0., open: false }, phase: if intro { Phase::Intro } else { Phase::Menu }, clock: if intro { 0. } else { 9. }, time: 40., lib, covers: vec![], art_now: None, art_a: 0., still: 0.,
-            sounds: if intro { vec![Snd::Start] } else { vec![] }, cfg, pad: "xbox", colour: [0.; 3], light: 1., leaving: 0, list_a: 1., typing: Typing { title: "", text: String::new(), max: 15, row: 1, col: 0, shift: true, name: true, game: None, error: String::new(), a: 0., open: false }, me: None, tiles: vec![], playing: false, found: vec![], usb: saves::Usb::default(), moving: false, walk: vec![], slow: None, fixes: Default::default(), broke: None, looking: false, loading: None, page: false, page_a: 0., sure: false, note: String::new(), note_a: 0., note_t: 0., dash, cov, shelves: vec![], shelf: 0, shelf_pos: 0., sw: None, inside: false, page_in: 1., dialog: 0., tile_a: 1., tile_at: (0, 0), badges: Default::default(), disk: Default::default(), disk_t: 0., guide: Guide::default(), setup: Setup::default(), view: View::default(), trash: vec![] };
+            sounds: if intro { vec![Snd::Start] } else { vec![] }, live: Default::default(), asks: vec![], page_live: Default::default(), cfg, pad: "xbox", colour: [0.; 3], light: 1., leaving: 0, list_a: 1., typing: Typing { title: "", text: String::new(), max: 15, row: 1, col: 0, shift: true, name: true, game: None, live: None, error: String::new(), a: 0., open: false }, me: None, tiles: vec![], playing: false, found: vec![], usb: saves::Usb::default(), moving: false, walk: vec![], slow: None, fixes: Default::default(), broke: None, looking: false, loading: None, page: false, page_a: 0., sure: false, note: String::new(), note_a: 0., note_t: 0., dash, cov, shelves: vec![], shelf: 0, shelf_pos: 0., sw: None, inside: false, page_in: 1., dialog: 0., tile_a: 1., tile_at: (0, 0), badges: Default::default(), disk: Default::default(), disk_t: 0., guide: Guide::default(), setup: Setup::default(), view: View::default(), trash: vec![] };
         m.setup.open = !m.cfg.greeted; m.names(); m.build(); m.colour = m.target_colour().0; m.light = m.target_colour().1; m
     }
     fn dash_of(c: &Config) -> (usize, bool) { let d = c.dash.min(DASHES.len() - 1); if d == 9 { (0, true) } else { (d, false) } }
@@ -190,7 +192,7 @@ impl Menu {
             let mut t: Vec<(u64, usize)> = g.iter().enumerate().filter(|(i, x)| x.shared || !g[..*i].iter().any(|y| y.id == x.id)).filter_map(|(i, x)| self.cfg.played.get(&x.time_key()).map(|t| (*t, i))).collect(); t.sort_by_key(|x| (std::cmp::Reverse(x.0), x.1));
             let mut f = Item::new(Pic::Icon("clock"), "Play Time", if t.is_empty() { "Counted from now on".into() } else { spent(t.iter().map(|x| x.0).sum()) }, if t.is_empty() { Act::None } else { Act::Open }).id("time"); f.kids = t.iter().map(|(s, i)| Item::new(Pic::Cover(*i), g[*i].name.clone(), spent(*s), Act::GameInfo(*i)).id(format!("t:{}", g[*i].file()))).collect(); it.kids.push(f);
             it.kids.push(Item::new(Pic::Icon("camera"), "All Pictures", "Taken in your games", Act::AllPics).id("pics"));
-            user.push(it); }
+            user.push(it); } user.push(Item::new(Pic::Icon("friends"), "Crossbar Live", self.live_words(), Act::Live).id("live"));
         user.push(Item::new(Pic::Icon("power"), "Close Crossbar", "Back to Windows", Act::Quit).id("close"));
         let s = |i, t: &str, v: String, s| Item::new(Pic::Icon(i), t, v, Act::Setting(s));
         let settings = vec![s("screen", "Dashboard", DASHES[self.dash_no()].0.into(), Set::Dash), s("colour", "Color", COLOURS[self.cfg.colour.min(13)].0.into(), Set::Colour), s("sun", "Brightness Follows the Time of Day", on(self.cfg.daylight), Set::Daylight), s("sparkle", "Sparkles", on(self.cfg.sparkles), Set::Sparkles),
@@ -225,19 +227,19 @@ impl Menu {
     /// The same entries, sorted the way the chosen dashboard had them.
     fn arrange(&self, user: Vec<Item>, settings: Vec<Item>, games: Vec<Item>, recent: Vec<Item>, usb: Item, saves: Vec<Item>, trophies: Vec<Item>) -> Vec<(&'static str, &'static str, Vec<Item>)> {
         let n = self.lib.games.len(); let folder = |icon, t: &str, id: &str, sub: String, kids: Vec<Item>| { let mut i = Item::new(Pic::Icon(icon), t, sub, Act::Open).id(id); i.kids = kids; i };
-        let close = user.last().unwrap().clone(); let mut me = user[0].kids.iter().cloned(); let none = |t| Item::new(Pic::Icon("user"), t, "Start an Xbox 360 game once to get a profile", Act::None);
+        let close = user.last().unwrap().clone(); let online = user.iter().find(|i| i.act == Act::Live).unwrap().clone(); let user: Vec<Item> = user.into_iter().filter(|i| i.act != Act::Live).collect(); let mut me = user[0].kids.iter().cloned(); let none = |t| Item::new(Pic::Icon("user"), t, "Start an Xbox 360 game once to get a profile", Act::None);
         let (name, pic, motto, info) = if user.len() > 1 { (me.next().unwrap().named("Gamertag"), me.next().unwrap().named("Gamer Picture"), me.next().unwrap(), me.next().unwrap().named("Gamer Profile")) } else { (none("Gamertag"), none("Gamer Picture"), none("Motto"), none("Gamer Profile")) };
         let (updates, check) = (settings.iter().find(|i| i.act == Act::Setting(Set::Updates)).unwrap().clone(), settings.iter().find(|i| i.act == Act::Update).unwrap().clone()); let set = |w: Set| settings.iter().find(|i| i.act == Act::Setting(w)).unwrap().clone(); let (order, safe) = (set(Set::Order), set(Set::Backups)); let keys = settings.iter().find(|i| i.act == Act::Controls).unwrap().clone(); let padset = settings.iter().find(|i| i.act == Act::Pads(ALL)).unwrap().clone(); let setup = settings.iter().find(|i| i.act == Act::Welcome).unwrap().clone(); let (wide, dash, music, sound, cheat, clock, intro) = (set(Set::Window), set(Set::Dash), set(Set::Music), set(Set::Sounds), set(Set::Cheats).named("Cheat Menu"), set(Set::Clock), set(Set::Intro).named("Startup Animation"));
         let sum = |f: &dyn Fn(&Item) -> usize, v: &[Item]| v.iter().map(f).sum::<usize>(); let ns = sum(&|i| i.kids.len(), &saves); let na = self.score().2;
         let play = |i: usize| recent.get(i).filter(|g| matches!(g.act, Act::Play(_))).map(|g| { let mut g = g.clone(); g.title = format!("Play {}", g.title); g.id = format!("play:{}", g.id); g });
         let lib = folder("game", "My Games", "games", format!("{n} {}", if n == 1 { "game" } else { "games" }), games.clone()); let ach = folder("trophies", "Achievements", "achievements", format!("{na} earned"), trophies.clone()); let sav = folder("saves", "Saved Games", "saves", format!("{ns} {}", if ns == 1 { "save" } else { "saves" }), saves.clone());
         let all = vec![dash.clone(), cheat.clone(), music.clone(), sound.clone(), intro.clone(), clock.clone(), order.clone(), safe.clone(), wide.clone(), updates.clone(), check.clone(), settings.iter().find(|i| i.act == Act::SystemFiles).unwrap().clone(), padset.clone(), keys.clone(), setup.clone(), settings.iter().find(|i| i.act == Act::Discord).unwrap().clone()]; let sys = folder("console", "System Settings", "settings", "Dashboard, sounds and more".into(), all.clone()); let with = |mut v: Vec<Item>, x: Option<Item>| { v.extend(x); v };
-        let xbox = user[0].kids.iter().find(|i| i.id == "xbox").cloned(); let more: Vec<Item> = user[0].kids.iter().filter(|i| i.id == "time" || i.id == "pics").cloned().collect(); let add = |mut v: Vec<Item>| { v.extend(more.iter().cloned()); v }; let tile = xbox.clone().map_or(info.clone(), |x| x.id("info"));
+        let xbox = user[0].kids.iter().find(|i| i.id == "xbox").cloned(); let more: Vec<Item> = std::iter::once(online.clone()).chain(user[0].kids.iter().filter(|i| i.id == "time" || i.id == "pics").cloned()).collect(); let add = |mut v: Vec<Item>| { v.extend(more.iter().cloned()); v }; let tile = xbox.clone().map_or(info.clone(), |x| x.id("info"));
         match self.dash {
             1 => vec![("Xbox Live", "user", with(add(with(vec![info, name, pic, motto], xbox)), play(0))), ("Games", "game", with(vec![lib, ach, sav, usb], play(0))), ("Media", "music", with(vec![music, sound, intro], play(0))), ("System", "console", with(vec![dash, padset, cheat, clock, order, safe, keys, updates, check, setup, close], play(0)))],
-            2 | 3 | 6 => { let mut first: Vec<Item> = play(0).into_iter().collect(); first.extend([info.clone(), lib.clone(), ach.clone(), sys.clone(), close.clone()]); let mut g = games.clone(); g.push(usb.clone()); let mut prof = vec![info, name, pic, motto]; prof.extend(xbox.clone()); prof.push(ach.clone()); let system = vec![dash, padset, cheat, music, sound, intro, clock, order, safe, keys, updates, check, setup, close];
+            2 | 3 | 6 => { let mut first: Vec<Item> = play(0).into_iter().collect(); first.extend([info.clone(), lib.clone(), ach.clone(), online, sys.clone(), close.clone()]); let mut g = games.clone(); g.push(usb.clone()); let mut prof = vec![info, name, pic, motto]; prof.extend(xbox.clone()); prof.push(ach.clone()); let system = vec![dash, padset, cheat, music, sound, intro, clock, order, safe, keys, updates, check, setup, close];
                 if self.dash == 6 { vec![("Library", "game", add(with(vec![lib, ach, sav, prof[0].clone()], xbox))), ("Utilities", "usb", vec![usb, prof[1].clone(), prof[2].clone(), prof[3].clone()]), ("Setup", "settings", system)] } else { vec![("My Xbox", "user", first), ("My Games", "game", g), ("My Profile", "user", { let mut p = prof; p.push(sav); add(p) }), ("System", "settings", system)] } }
-            4 | 5 => { let two = play(1).or(play(0)); let dash2 = dash.clone(); let set8 = vec![dash, { let mut i = info.clone(); i.id = "info2".into(); i.named("Profile") }, cheat.clone(), clock.clone(), music, sound, folder("settings", "More Settings", "more", "Controller, play time and more".into(), add(vec![padset, order, safe, keys, wide, intro, updates, check, setup])), close.clone().named("Turn Off")]; let social = vec![name, pic.clone(), motto, tile];
+            4 | 5 => { let two = play(1).or(play(0)); let dash2 = dash.clone(); let set8 = vec![dash, { let mut i = info.clone(); i.id = "info2".into(); i.named("Profile") }, cheat.clone(), clock.clone(), music, sound, folder("settings", "More Settings", "more", "Controller, play time and more".into(), with(add(vec![padset, order, safe, keys, wide, intro, updates, check, setup]), Some(motto))), close.clone().named("Turn Off")]; let social = vec![name, pic.clone(), online, tile];
                 let home = if self.dash == 4 { vec![lib.clone(), ach.clone(), play(0).unwrap_or(games[0].clone()), sav.clone(), usb.clone()] } else { vec![lib.clone(), ach.clone(), sav.clone(), play(0).unwrap_or(games[0].clone()), play(1).unwrap_or(sys.clone()), play(2).unwrap_or(cheat), pic, usb.clone(), dash2] };
                 vec![("home", "game", home), ("social", "user", social), ("games", "game", vec![lib, usb, two.unwrap_or(games[0].clone()), ach, sav]), ("settings", "settings", set8)] }
             7 => vec![("Games", "game", games), ("Profile", "user", add(with(vec![info, name, pic, motto], xbox))), ("Achievements", "trophies", trophies), ("Saved Games", "saves", saves), ("Content", "usb", vec![usb]), ("Settings", "settings", all), ("System", "console", vec![close])],
@@ -264,7 +266,7 @@ impl Menu {
     fn choices(s: Set) -> Vec<String> { match s { Set::Order => ORDERS.iter().map(|o| o.to_string()).collect(), Set::Dash => SHOWN.iter().map(|d| DASHES[*d].0.to_string()).collect(), Set::Colour => COLOURS.iter().map(|c| c.0.to_string()).collect(), Set::Music | Set::Sounds => (0..=10).map(|i| if i == 0 { "Off".into() } else { i.to_string() }).collect(), Set::Clock => vec!["12 hours".into(), "24 hours".into()], Set::Window => vec!["Full Screen".into(), "Window".into()], _ => vec!["On".into(), "Off".into()] } }
 
     pub fn press(&mut self, k: Key, held: bool) -> Option<Do> {
-        self.still = 0.;
+        self.still = 0.; if self.page_live.open { if k != Key::Guide { return self.press_live(k, held); } if held { return None; } self.page_live.open = false; self.typing.open = false; }
         if k == Key::Guide { if !held { return self.guide_button(); } return None; }
         if self.guide.open { return self.press_guide(k, held); } if self.guide.seen() { return None; }
         if self.phase == Phase::Intro { if !held && self.clock > 0.3 && self.clock < 3.0 { self.clock = 3.0; } return None; }
@@ -305,7 +307,7 @@ impl Menu {
         None
     }
     fn options(&mut self) { let (o, title) = { let i = self.item(); (i.options.clone(), i.title.clone()) }; if o.is_empty() { self.sounds.push(Snd::No); } else { self.panel = Panel { title, pos: 0., rows: o, sel: 0, now: None, a: self.panel.a, open: true, before: 0, up: None }; self.sounds.push(Snd::Panel); } }
-    fn edit(&mut self, title: &'static str, text: String, max: usize, name: bool) { self.typing = Typing { title, shift: text.is_empty(), text, max, row: 1, col: 0, name, game: None, error: String::new(), a: self.typing.a, open: true }; self.sounds.push(Snd::Panel); }
+    fn edit(&mut self, title: &'static str, text: String, max: usize, name: bool) { self.typing = Typing { title, shift: text.is_empty(), text, max, row: 1, col: 0, name, game: None, live: None, error: String::new(), a: self.typing.a, open: true }; self.sounds.push(Snd::Panel); }
     /// Also used by a real keyboard.
     pub fn type_char(&mut self, c: char) {
         let t = &mut self.typing; let fine = if t.name { c.is_ascii_alphanumeric() || c == ' ' } else { c.is_ascii_graphic() || c == ' ' };
@@ -323,6 +325,7 @@ impl Menu {
             Key::Back if !held => { t.open = false; self.sounds.push(Snd::Back); return None; }
             Key::Done if !held => {
                 if let Some(f) = t.game.clone() { let n = t.text.trim().to_string(); t.open = false; if n.is_empty() || self.lib.games.iter().any(|g| g.file() == f && g.disc_name == n) { self.cfg.names.remove(&f); } else { self.cfg.names.insert(f, n); } let l = self.lib.clone(); self.set_library(l); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
+                if let Some(f) = t.live { let x = t.text.clone(); if let Some(e) = self.typed(f, &x) { self.typing.error = e.into(); self.sounds.push(Snd::No); return None; } self.typing.open = false; self.sounds.push(Snd::Enter); return None; }
                 if !t.name { self.cfg.motto = t.text.trim().to_string(); t.open = false; self.build(); self.sounds.push(Snd::Enter); return Some(Do::Saved); }
                 match crate::profile::good_name(&t.text) { Ok(n) => { t.open = false; self.sounds.push(Snd::Enter); return (n != self.lib.gamertag).then_some(Do::Rename(n)); } Err(e) => { t.error = e.into(); self.sounds.push(Snd::No); return None; } }
             }
@@ -392,6 +395,7 @@ impl Menu {
             Act::Controls => { let ps = self.pad == "ps"; let b = |x: &str, p: &str, k: &str| format!("{}     Keyboard: {k}", if ps { p } else { x });
                 let mut v = vec![("Select", b("A", "Cross", "Enter")), ("Back", b("B", "Circle", "Esc")), ("Options", b("Y", "Triangle", "Tab")), ("Next Page", b("LB and RB", "L1 and R1", "Page Up, Page Down")), ("Guide", b("Xbox button", "PS button", "Home")), ("Quit a Game", if ps { "Hold Share and Options, or use the Guide" } else { "Hold Back and Start, or use the Guide" }.into())];
                 if self.cfg.cheat_menu { v.push(("Cheat Menu", if ps { "Share and D-pad up, in some games" } else { "Back and D-pad up, in some games" }.into())); } v.push(("Full Screen", "Keyboard: F11".into())); if matches!(self.dash, 2..=6) { v.insert(0, ("Controls", "Controller and Keyboard".into())); } self.show(Pic::Icon("pad"), v, String::new()); }
+            Act::Live => self.open_live(),
             Act::Discord => { self.sounds.push(Snd::Enter); return Some(Do::Discord); }
             Act::Update => { self.say("Looking for updates…"); self.note_t = 60.; self.sounds.push(Snd::Enter); return Some(Do::Update); }
             Act::Job(..) if self.moving => { self.say("Something else is still being copied or deleted"); self.sounds.push(Snd::No); }
@@ -452,7 +456,7 @@ impl Menu {
         (col, if self.cfg.daylight { mix(0.22, 1., day.powf(0.8)) } else { 1. })
     }
     pub fn tick(&mut self, dt: f32) {
-        self.time += dt; self.clock += dt; self.still += dt; self.tick_guide(dt); self.tick_shelves(dt);
+        self.time += dt; self.clock += dt; self.still += dt; self.tick_guide(dt); self.tick_shelves(dt); self.tick_live(dt);
         match self.phase { Phase::Intro if self.clock > 3.0 => { self.phase = Phase::Menu; self.clock = 0.; self.still = 0.; } Phase::Leaving if self.clock > 1.25 => { self.phase = Phase::Gone; self.clock = 0.; } Phase::Returning if self.clock > 0.8 => { self.phase = Phase::Menu; self.clock = 9.; self.still = 0.; } _ => {} }
         if let Some(t) = &mut self.sw { *t += dt; if *t > 0.32 { self.sw = None; self.change_dash(); } }
         // the blades are heavier and show their contents only once they stand still
@@ -594,18 +598,18 @@ impl Menu {
             if !self.info.text.is_empty() { y += 10.; for l in art.wrap(&self.info.text, 16., 520.) { Self::words(g, art, b, &l, x + 14., y, 16., t2, 0.); y += 25.; } }
             let t = art.icon(g, if self.pad == "ps" { "btnCircle" } else { "btnB" }); b.add(t, [w / 2. - 36., 602., 20., 20.], Look::alpha(inf)); Self::words(g, art, b, "Back", w / 2. - 8., 612., 16., inf, 0.);
         }
-        self.draw_typing(g, art, b, w, ease(self.typing.a) * menu);
-        if self.note_a > 0.004 { let a = self.note_a * (1. - black); let tw = art.width(&self.note, 15.); let x = w - 100. - tw; b.add(WHITE, [x - 18., 93. - (1. - self.note_a) * 12., tw + 36., 36.], Look { c0: [0.36, 0.36, 0.39, 0.92 * a], c1: [0.15, 0.15, 0.17, 0.92 * a], radius: 18., down: true, ..Look::alpha(1.) }); Self::words(g, art, b, &self.note, x, 111. - (1. - self.note_a) * 12., 15., a, 0.); }
+        let over = self.page_live.a > 0.; if !over { self.draw_typing(g, art, b, w, ease(self.typing.a) * menu); }
+        if self.note_a > 0.004 && self.page_live.a < 0.5 { let a = self.note_a * (1. - black); let tw = art.width(&self.note, 15.); let x = w - 100. - tw; b.add(WHITE, [x - 18., 93. - (1. - self.note_a) * 12., tw + 36., 36.], Look { c0: [0.36, 0.36, 0.39, 0.92 * a], c1: [0.15, 0.15, 0.17, 0.92 * a], radius: 18., down: true, ..Look::alpha(1.) }); Self::words(g, art, b, &self.note, x, 111. - (1. - self.note_a) * 12., 15., a, 0.); }
         if black > 0.002 { b.add(WHITE, [0., 0., w, 720.], Look::color([0., 0., 0., black])); }
         if let Some(t) = self.sw { b.add(WHITE, [0., 0., w, 720.], Look::color([0., 0., 0., ease(t / 0.28)])); }
-        self.draw_start(g, art, b, w); self.draw_setup(g, art, b, w); self.draw_guide(g, art, b, w); globals
+        self.draw_start(g, art, b, w); self.draw_setup(g, art, b, w); self.draw_guide(g, art, b, w); if over { self.draw_live(g, art, b, w); self.draw_typing(g, art, b, w, ease(self.typing.a)); } globals
     }
     fn draw_typing(&self, g: &mut Gfx, art: &mut Art, b: &mut Batch, w: f32, k: f32) {
         if k > 0.004 {
             let t = &self.typing; b.add(WHITE, [0., 0., w, 720.], Look::color([0., 0., 0., 0.58 * k])); let (kw, kh, gap) = (58., 44., 6.); let bw = 10. * kw + 9. * gap; let x0 = (w - bw) / 2.; let y0 = 298. + (1. - self.typing.a) * 40.;
             b.add(WHITE, [x0 - 26., y0 - 116., bw + 52., 430.], Look { c0: [0.23, 0.23, 0.26, 0.93 * k], c1: [0.07, 0.07, 0.08, 0.93 * k], radius: 8., down: true, ..Look::alpha(1.) });
             Self::words(g, art, b, t.title, x0, y0 - 88., 16., k * 0.85, 0.); let c = format!("{} / {}", t.text.len(), t.max); Self::words_right(g, art, b, &c, x0 + bw, y0 - 88., 13., k * 0.7);
-            b.add(WHITE, [x0, y0 - 70., bw, 44.], Look { radius: 4., ..Look::color([0., 0., 0., 0.55 * k]) }); let tw = if t.text.is_empty() { 0. } else { Self::words(g, art, b, &t.text, x0 + 14., y0 - 48., 21., k, 0.); art.width(&t.text, 21.) };
+            b.add(WHITE, [x0, y0 - 70., bw, 44.], Look { radius: 4., ..Look::color([0., 0., 0., 0.55 * k]) }); let mut shown = t.text.as_str(); while art.width(shown, 21.) > bw - 34. { shown = &shown[1..]; } let tw = if shown.is_empty() { 0. } else { Self::words(g, art, b, shown, x0 + 14., y0 - 48., 21., k, 0.); art.width(shown, 21.) };
             if (self.time * 1.8).fract() < 0.55 { b.add(WHITE, [x0 + 15. + tw, y0 - 61., 1.6, 26.], Look::alpha(k)); }
             let glow = 0.8 + 0.2 * (self.time * 2.6).sin();
             let mut key = |g: &mut Gfx, art: &mut Art, b: &mut Batch, s: &str, x: f32, y: f32, kw: f32, on: bool, lit: bool| { let z = if on { [0.80, 0.84, 0.92, 0.95 * k * glow] } else if lit { [0.42, 0.50, 0.70, 0.9 * k] } else { [0.36, 0.36, 0.40, 0.75 * k] };

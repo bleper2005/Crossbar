@@ -15,7 +15,7 @@ pub struct Config {
     pub dash: usize, pub music360: u32,
     /// 0 = changes with the month, 1.. = fixed colour
     pub colour: usize, pub daylight: bool, pub sparkles: bool, pub music: u32, pub sounds: u32,
-    pub window: bool, pub cheat_menu: bool, pub clock24: bool, pub intro: bool, pub motto: String,
+    pub window: bool, pub cheat_menu: bool, pub clock24: bool, pub intro: bool, pub motto: String, /** the chosen picture, if it is one that comes with Crossbar: 1 = the first */ pub pic: u32,
     /// The built-in emulator. Empty = engine\\Crossbar Engine.exe next to this program.
     pub engine: PathBuf,
     /// Measured speeds of the last load from USB (bytes per second), for the next estimate.
@@ -35,7 +35,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self { xenia: PathBuf::new(), game_folders: vec!["Games".into()], isos: vec![], updates: true, version: String::new(), extra_args: vec![], extra_args_xbox: vec![], dash: 9, music360: 0, colour: 0, daylight: true, sparkles: true,
-            music: 4, sounds: 7, window: false, cheat_menu: true, clock24: false, intro: true, motto: String::new(), engine: PathBuf::new(), usb_speed: 27e6, usb_check: 200e6, unfinished: PathBuf::new(), usb_folders: vec![], played: BTreeMap::new(), favorites: vec![], order: 0, backups: true, names: BTreeMap::new(), last: BTreeMap::new(), tuned: BTreeMap::new(), pad: BTreeMap::new(), patched: BTreeMap::new(), sums: BTreeMap::new(), greeted: false, file: PathBuf::new(), home: PathBuf::new() }
+            music: 4, sounds: 7, window: false, cheat_menu: true, clock24: false, intro: true, motto: String::new(), pic: 0, engine: PathBuf::new(), usb_speed: 27e6, usb_check: 200e6, unfinished: PathBuf::new(), usb_folders: vec![], played: BTreeMap::new(), favorites: vec![], order: 0, backups: true, names: BTreeMap::new(), last: BTreeMap::new(), tuned: BTreeMap::new(), pad: BTreeMap::new(), patched: BTreeMap::new(), sums: BTreeMap::new(), greeted: false, file: PathBuf::new(), home: PathBuf::new() }
     }
 }
 impl Config {

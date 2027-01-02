@@ -74,6 +74,8 @@ impl Store {
     pub fn use_code(&mut self, c: &str, now: i64) -> Yes<(i64, String)> {
         let h = hash(&c.trim().to_uppercase().replace(['-', ' '], "")); let who: i64 = self.db.query_row("SELECT who FROM codes WHERE hash=? AND until>=?", params![h, now], |r| r.get(0)).optional()?.ok_or(No::Say("This code is wrong or too old"))?; self.db.execute("DELETE FROM codes WHERE hash=?", [h])?; Ok((who, self.new_key(who, now)?))
     }
+    /// This PC does not belong to the account any more.
+    pub fn sign_out(&self, key: &str, now: i64) -> Yes<()> { let me = self.who(key)?; self.bye(me, now)?; self.db.execute("DELETE FROM keys WHERE hash=?", [hash(key)])?; Ok(()) }
     /// Everything about this person goes, also what they wrote to others.
     pub fn leave(&self, me: i64) -> Yes<()> { self.db.execute("DELETE FROM people WHERE id=?", [me])?; self.db.execute("UPDATE reports SET who=0 WHERE who=?", [me])?; Ok(()) }
 
@@ -128,7 +130,7 @@ impl Store {
         let t = self.db.transaction()?; for g in games.iter().take(400) {
             if g.total > 500 || g.max > 10_000 || g.got.len() > 500 { return Err(No::Say("These achievements can't be right")); }
             for (n, p, at) in &g.got { if *p <= 1000 { t.execute("INSERT INTO got VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET points=excluded.points, at=CASE WHEN at=0 THEN excluded.at ELSE at END", params![me, g.id, n, p, at])?; } }
-            t.execute("INSERT INTO games VALUES(?1,?2,?3,?4,?5,?6,(SELECT COUNT(*) FROM got WHERE who=?1 AND game=?2),(SELECT COALESCE(SUM(points),0) FROM got WHERE who=?1 AND game=?2)) ON CONFLICT DO UPDATE SET name=excluded.name, total=MAX(total, excluded.total), max=MAX(max, excluded.max), played=MAX(played, excluded.played), done=excluded.done, score=excluded.score", params![me, g.id, clean(&g.name, 60), g.total, g.max, g.played])?; }
+            t.execute("INSERT INTO games VALUES(?1,?2,?3,?4,?5,?6,MAX(?7,(SELECT COUNT(*) FROM got WHERE who=?1 AND game=?2)),MAX(?8,(SELECT COALESCE(SUM(points),0) FROM got WHERE who=?1 AND game=?2))) ON CONFLICT DO UPDATE SET name=excluded.name, total=MAX(total, excluded.total), max=MAX(max, excluded.max), played=MAX(played, excluded.played), done=MAX(done, excluded.done), score=MAX(score, excluded.score)", params![me, g.id, clean(&g.name, 60), g.total, g.max, g.played, g.done.min(g.total), g.score.min(g.max)])?; }
         t.commit()?; Ok(())
     }
     pub fn games(&self, me: i64, you: i64) -> Yes<Vec<Game>> {

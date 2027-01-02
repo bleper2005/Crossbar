@@ -9,6 +9,8 @@ pub fn svg(name: &str) -> String {
     // s = silver, d = darker silver; "hole" shapes use evenodd
     let b = match name {
         "user" => r#"<circle cx="48" cy="31" r="17" fill="url(#s)"/><path d="M16 82c0-19 13-29 32-29s32 10 32 29c0 3-2 4-4 4H20c-2 0-4-1-4-4z" fill="url(#s)"/>"#.into(),
+        "friends" => r#"<circle cx="64" cy="34" r="13" fill="url(#d)"/><path d="M50 84c0-3-1-9-4-14 4-8 10-12 18-12 14 0 24 8 24 22 0 3-2 4-4 4z" fill="url(#d)"/><circle cx="35" cy="33" r="15" fill="url(#s)"/><path d="M8 80c0-17 11-26 27-26s27 9 27 26c0 3-2 4-4 4H12c-2 0-4-1-4-4z" fill="url(#s)"/>"#.into(),
+        "no" => r#"<path fill-rule="evenodd" fill="url(#s)" d="M48 12a36 36 0 1 0 0 72 36 36 0 0 0 0-72zm0 11a25 25 0 0 1 14.6 4.7L27.7 62.600A25 25 0 0 1 48 23zm20.300 10.400A25 25 0 0 1 33.400 68.300z"/>"#.into(),
         "settings" => r#"<path fill-rule="evenodd" fill="url(#s)" d="M35 20h26a5 5 0 0 1 5 5v8h15a6 6 0 0 1 6 6v14H58v-4H38v4H9V39a6 6 0 0 1 6-6h15v-8a5 5 0 0 1 5-5zm2 7v6h22v-6z"/><path fill="url(#s)" d="M9 58h29v5h20v-5h29v17a6 6 0 0 1-6 6H15a6 6 0 0 1-6-6z"/>"#.into(),
         "game" => r#"<path fill-rule="evenodd" fill="url(#s)" d="M28 25c4 0 6 3 10 3h20c4 0 6-3 10-3 9 0 13 7 16 18 3 12 7 31-3 34-9 2-13-13-21-15H36c-8 2-12 17-21 15-10-3-6-22-3-34 3-11 7-18 16-18zm-2 11v5h-5v5h5v5h5v-5h5v-5h-5v-5zm44 0a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm-7 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/>"#.into(),
         "saves" => r#"<path fill-rule="evenodd" fill="url(#s)" d="M26 10h34l15 15v55a6 6 0 0 1-6 6H27a6 6 0 0 1-6-6V15a5 5 0 0 1 5-5zm4 7v17h5V17zm10 0v17h5V17zm10 0v17h5V17zM30 48v28h36V48z"/><path fill="url(#d)" d="M35 54h26v4H35zm0 8h26v4H35zm0 8h16v3H35z"/>"#.into(),
