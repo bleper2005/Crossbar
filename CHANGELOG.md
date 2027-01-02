@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.0 (January 1, 2027)
+- Halo 2 and many other original Xbox games can run now. If you have the system files of your own Xbox, Crossbar runs the games in xemu. Without them they run in the built-in engine, like before. Tested with Halo 2 and Grand Theft Auto III.
+- New in the settings: Original Xbox System Files. It opens the folder for them and says what is missing. Crossbar does not include these files and can't help you find them.
+- Every original Xbox game can have its own engine: press Y on it, then Settings. Games you already saved in the built-in engine stay there.
+- Widescreen in xemu works by itself in games that can do it, without a squeezed picture.
+- Saves in xemu are separate. They are not in Saved Games or the automatic backups yet.
+
 ## 2.1.1 (January 1, 2027)
 - Grand Theft Auto III has its real brightness and colors now. Everything was far too dark before, cutscenes most of all, and the motion trails were missing. Other original Xbox games with effects like these profit too.
 - No more thin bright line at the top and left edge of original Xbox games.

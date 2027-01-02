@@ -102,7 +102,7 @@ fn start_game(cfg: &Config, iso: &Path, dir: &Path, host: usize, cheats: bool, b
 fn launch(m: &Menu, i: usize, dir: &Path, host: usize, size: (u32, u32), pads: usize) -> std::io::Result<xbox::Proc> {
     let g = &m.lib.games[i]; if !g.old { return start_game(&m.cfg, &g.iso, dir, host, m.cheats(i), &extras(m, i)).map(|c| xbox::Proc::new(c, false)); }
     let s = xbox::Start { home: &m.cfg.home, pack: &dir.join("engine").join(xbox::PACK), iso: &g.iso, id: g.id, name: &g.name, host, size, pads, set: m.cfg.tuned.get(&g.file()), all: &m.cfg.pad, more: &m.cfg.extra_args_xbox }; let f = xemu::find(&m.cfg.home);
-    if xemu::chosen(&f, s.set) { xemu::start(&s, &f).map(|c| xbox::Proc::new(c, false).patient()) } else { xbox::start(&s).map(|c| xbox::Proc::new(c, true)) }
+    if xemu::chosen(&f, s.set, !xbox::saves(s.home, s.id).is_empty()) { xemu::start(&s, &f).map(|c| xbox::Proc::new(c, false).patient()) } else { xbox::start(&s).map(|c| xbox::Proc::new(c, true)) }
 }
 /// The whole screen the window is on, or a window.
 fn whole(window: bool) -> Option<Fullscreen> { (!window).then_some(Fullscreen::Borderless(None)) }

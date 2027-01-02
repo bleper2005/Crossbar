@@ -8,7 +8,8 @@ Windows may say it does not know this program, because it is not signed. Click "
 
 In a game, the Xbox button (or Home on the keyboard) opens the Guide. Back and Start held together close the game.
 Your saves and your profile are in the folder "Data", saves of original Xbox games in "Xbox data". Backup copies are in "Save backups".
+If you have the system files of your own Xbox, put them into "Xbox system files". Then original Xbox games run in xemu. The saves of these games are in the file "Xbox data\xemu\disk.qcow2".
 
 Crossbar is not for piracy. Only use copies of discs you own. There are no games in here, and no help with finding any.
-Crossbar is not made or supported by Microsoft, Sony, the Xenia project or the Cxbx-Reloaded project.
+Crossbar is not made or supported by Microsoft, Sony, the Xenia project, the Cxbx-Reloaded project or the xemu project.
 Help and new versions: https://github.com/bleper2005/Crossbar

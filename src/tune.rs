@@ -14,7 +14,7 @@ pub const OPTS: [Opt; 10] = [
     Opt { id: "light", name: "Light Fix", says: "Try it if places are far too bright or too dark.", values: &[("", "Off", &[]), ("fast", "On", &["--readback_resolve=fast"]), ("full", "Exact (Slower)", &["--readback_resolve=full"])] },
     Opt { id: "exact", name: "Graphics", says: "Exact can fix missing or dark things, but is much slower.", values: &[("", "Fast", &[]), ("rov", "Exact", &["--render_target_path_d3d12=rov"])] },
     // the next ones are only for original Xbox games, see xbox.rs
-    Opt { id: "old_engine", name: "Engine", says: "xemu needs the system files of an Xbox. Each engine has its own saves.", values: &[("", "xemu If Possible", &[]), ("built_in", "Built-in", &[])] },
+    Opt { id: "old_engine", name: "Engine", says: "xemu needs the system files of your Xbox. Each engine has its own saves.", values: &[("", "Automatic", &[]), ("xemu", "xemu", &[]), ("built_in", "Built-in", &[])] },
     Opt { id: "old_resolution", name: "Resolution", says: "How sharp the picture is. It normally fits your screen.", values: &[("", "Fits Your Screen", &[]), ("1", "Original", &[]), ("2", "2x", &[]), ("3", "3x", &[]), ("4", "4x", &[])] },
     Opt { id: "old_wide", name: "Widescreen", says: "Games that can do it fill a wide screen. Others stay as they are.", values: &[("", "On", &[]), ("off", "Off", &[])] },
 ];

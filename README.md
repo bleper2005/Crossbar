@@ -15,7 +15,7 @@ Play your own Xbox 360 and original Xbox games on a Windows PC. Crossbar has eng
 - A Guide on the Xbox button, in every game and in every style
 - **Your own games:** put `.iso` files into the `Games` folder, pick files and folders from any drive in the menu, or drop them onto the window
 - **USB drives:** loads games that a 360 installed on a USB drive, and copies, moves, backs up and deletes saves in both directions
-- **Original Xbox games:** plays `.iso` files of the first Xbox as well, as sharp as your screen and in widescreen if the game can do it. No files from a console needed. This part is new and was tested with Grand Theft Auto III, other games may have problems.
+- **Original Xbox games:** plays `.iso` files of the first Xbox as well, as sharp as your screen and in widescreen if the game can do it. Right away in the built-in engine, which was tested with Grand Theft Auto III. With the system files of your own Xbox, games run in xemu instead, which plays many more of them. Tested with Halo 2 and Grand Theft Auto III.
 - **Runs the games better:** the engine for Xbox 360 games is a changed version of Xenia Canary. Graphics effects are prepared before you need them, so levels do not start black and the picture stays smooth.
 - **A page for every game** (Y, then **Game Page**): achievements, saves, pictures, controller, cheats, patches and settings in one place
 - **Controller Setup:** choose what every button does, dead zones for the sticks, camera direction and vibration, for all games or only one
@@ -59,6 +59,14 @@ To make room on the USB drive for the next discs, choose **Load Games from USB**
 
 After each game, Crossbar also keeps a copy of every save that changed, and the newest 8 of them stay. To get one back, press **Y** on the save, then **Restore a Backup**. You can turn this off in the settings.
 
+Saves of original Xbox games in xemu are on its virtual hard disk, `Xbox data/xemu/disk.qcow2`. They are not in **Saved Games** yet and not in the automatic backups. To keep a copy, copy that file while no game is running.
+
+## Original Xbox system files
+
+The built-in engine needs nothing. xemu imitates the whole console and needs two files from it: the boot ROM (512 bytes) and a BIOS that starts unsigned programs (256 KB to 1 MB). If you copied them from your own Xbox, choose **Original Xbox System Files** in the settings and put them into the folder that opens. The names don't matter. From then on games start in xemu. A game with saves in the built-in engine stays there, and you can choose the engine for each game in its settings.
+
+These files belong to Microsoft. They are not in Crossbar, there is no link to them here, and please don't ask for them on Discord.
+
 ## Updates
 
 Crossbar looks for a new release on this page when it starts. It checks the SHA-256 of every file and puts it in at the next start. The old version stays next to it as `.old`. Nothing about you or your games is sent.
@@ -73,6 +81,8 @@ Xbox 360 games run in a changed version of [Xenia Canary](https://github.com/xen
 
 Original Xbox games run in a changed version of [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded), a program of its own under the GNU General Public License, version 2. Thank you to everyone who works on this one as well. Changes and source: [engine-xbox/README.md](engine-xbox/README.md).
 
+With your system files they run in [xemu](https://xemu.app), also under the GNU General Public License, version 2, with a small addition. Many thanks to its authors too: [engine-xemu/README.md](engine-xemu/README.md).
+
 ## Build it yourself
 
 `cargo build --release` in this folder and in `loader`. `cargo test --release` runs the tests. `tools/release.py` makes the whole download. All sounds and the music are made by `tools/make_sounds.py` and `tools/make_sounds_360.py`.
@@ -83,9 +93,10 @@ Original Xbox games run in a changed version of [Cxbx-Reloaded](https://github.c
 | `loader` | Reads 360 installs from USB drives and turns them into checked `.iso` files |
 | `engine` | The changes to Xenia Canary |
 | `engine-xbox` | The changes to Cxbx-Reloaded |
+| `engine-xemu` | The addition to xemu |
 
 ## License
 
 MIT, see [LICENSE](LICENSE). Font: M PLUS 1p (OFL). The engines and the libraries have their own licenses, which are in the download.
 
-Crossbar is not made, supported or approved by Microsoft, Sony, the Xenia project, the Cxbx-Reloaded project or the makers of the other menus. Xbox, Xbox 360 and PS3 are trademarks of their owners. The menus are drawn from scratch to look like the originals and contain none of their files.
+Crossbar is not made, supported or approved by Microsoft, Sony, the Xenia project, the Cxbx-Reloaded project, the xemu project or the makers of the other menus. Xbox, Xbox 360 and PS3 are trademarks of their owners. The menus are drawn from scratch to look like the originals and contain none of their files.

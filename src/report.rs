@@ -34,7 +34,7 @@ pub fn short_log(log: &str, secret: &[String]) -> String {
 pub fn log_of(log: &Path, title: u32, secret: &[String]) -> Option<String> { let mut b = vec![]; let _ = fs::File::open(log).and_then(|f| f.take(64 << 20).read_to_end(&mut b)); let l = String::from_utf8_lossy(&b); l.contains(&format!("Title ID: {title:08X}")).then(|| short_log(&l, secret)) }
 /// The log of the engine for original Xbox games has no marks for warnings, so this is its beginning and its end.
 pub fn plain_log(log: &str, secret: &[String]) -> String {
-    let v: Vec<&str> = log.lines().map(str::trim_end).filter(|l| !l.is_empty() && !l.contains("...OK") && !l.ends_with(" successful")).collect(); let text = |l: &str| clean(&l.chars().take(400).collect::<String>(), secret) + "\n"; let n = v.len();
+    let v: Vec<&str> = log.lines().map(str::trim_end).filter(|l| !l.is_empty() && !l.contains("...OK") && !l.ends_with(" successful")).collect(); let text = |l: &str| clean(l, secret).chars().take(400).collect::<String>() + "\n"; let n = v.len();
     if n <= 400 { v.iter().map(|l| text(l)).collect() } else { format!("{}(and {} more)\n{}", v[..200].iter().map(|l| text(l)).collect::<String>(), n - 400, v[n - 200..].iter().map(|l| text(l)).collect::<String>()) }
 }
 
@@ -58,6 +58,7 @@ pub fn pc() -> Vec<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn long_lines_are_cleaned_before_they_are_cut() { let l = format!("start: {}:/My Secret Place/{}/x.bin -end", 'D', "a".repeat(500)); let t = plain_log(&l, &[]); assert!(t.contains("x.bin") && !t.contains("Secret"), "{t}"); }
     #[test] fn nothing_personal() {
         let s = vec!["Jane Doe".to_string(), "JANE-PC".into(), "JaneGamer".into()];
         assert_eq!(clean(r"i> 01 Loading C:\Users\Jane Doe\Games\Halo 3.iso", &s), "i> 01 Loading Halo 3.iso"); assert_eq!(clean(r#"a "D:/x/y.bin" b"#, &s), r#"a "y.bin" b"#); assert_eq!(clean(r"\\nas\private\a.iso", &s), "a.iso");
