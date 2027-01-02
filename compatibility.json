@@ -8,6 +8,7 @@
     { "name": "Grand Theft Auto III", "id": "5454000E", "console": "Original Xbox", "state": "green", "tested": "Start of the game", "text": "Works in both engines, in widescreen." },
     { "name": "Call of Duty: Modern Warfare 2", "id": "41560817", "file": "modern-warfare-2", "console": "Xbox 360", "state": "yellow", "tested": "Several missions", "text": "About 60 FPS. Small blocks were seen in the smoke once, in the mission Loose Ends." },
     { "name": "Call of Duty: Modern Warfare 3", "id": "415608CB", "file": "modern-warfare-3", "console": "Xbox 360", "state": "yellow", "tested": "The first mission", "text": "About 60 FPS. On the first screens you have to move every slider once before A works." },
-    { "name": "Call of Duty: Black Ops", "id": "41560855", "file": "black-ops", "console": "Xbox 360", "state": "yellow", "tested": "The first mission", "text": "About 60 FPS. In rare cases the first start of a mission fails while it loads. Starting it again works." }
+    { "name": "Call of Duty: Black Ops", "id": "41560855", "file": "black-ops", "console": "Xbox 360", "state": "yellow", "tested": "The first mission", "text": "About 60 FPS. In rare cases the first start of a mission fails while it loads. Starting it again works." },
+    { "name": "Half-Life 2", "id": "45410091", "console": "Original Xbox", "state": "red", "tested": "Menus and the start of the first level", "text": "Looks right, but runs much too slow: 11 to 13 FPS on our PC (Core i3-10100F). The console aims for 30. It needs the system files of your own Xbox. The built-in engine stops at the logos." }
   ]
 }
