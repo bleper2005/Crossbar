@@ -12,6 +12,8 @@ What the patch changes:
 - Uses controllers the way Crossbar sets them up (`/pad`), for up to four players
 - Even steps between the pictures, so a game with 30 pictures per second really gets 30
 - Uses the brightness a game asks for
+- Games can use the picture on the TV as a texture (the motion trails and colors of Grand Theft Auto III)
+- No line of old picture at the top and left edge in higher resolutions
 - Widescreen for games that can do it (`/wide`), from the first start
 - Folders can have letters of every language
 

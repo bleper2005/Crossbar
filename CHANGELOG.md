@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.1 (January 1, 2027)
+- Grand Theft Auto III has its real brightness and colors now. Everything was far too dark before, cutscenes most of all, and the motion trails were missing. Other original Xbox games with effects like these profit too.
+- No more thin bright line at the top and left edge of original Xbox games.
+- If an original Xbox game crashes, the report file now says where.
+
 ## 2.1.0 (January 1, 2027)
 - Original Xbox games: Crossbar plays .iso files of the first Xbox too, in every menu style and with the Guide, pictures, controller setup, save backups and USB copies of saves. Tested so far with Grand Theft Auto III, other games may have problems.
 - These games are as sharp as your screen, and fill a wide screen if they can.

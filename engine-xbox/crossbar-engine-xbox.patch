@@ -20,23 +20,24 @@ index 9f5a9a1..db8cebb 100644
   "${CXBXR_ROOT_DIR}/src/common/util/gloffscreen/glextensions.cpp"
   "${CXBXR_ROOT_DIR}/src/common/util/gloffscreen/gloffscreen_common.cpp"
 diff --git a/projects/cxbxr-ldr/CMakeLists.txt b/projects/cxbxr-ldr/CMakeLists.txt
-index 4823deb..ab349d9 100644
+index 4823deb..047703b 100644
 --- a/projects/cxbxr-ldr/CMakeLists.txt
 +++ b/projects/cxbxr-ldr/CMakeLists.txt
-@@ -34,6 +34,7 @@ file (GLOB SOURCES
+@@ -34,6 +34,8 @@ file (GLOB SOURCES
   "${CXBXR_ROOT_DIR}/src/common/ReserveAddressRanges.cpp"
   "${CXBXR_ROOT_DIR}/src/CxbxVersion.cpp"
   "${CXBXR_ROOT_DIR}/src/loader/cxbxr-ldr.cpp"
 + "${CXBXR_ROOT_DIR}/src/loader/utf8.manifest"
++ "${CXBXR_ROOT_DIR}/src/loader/crossbar.rc"
  )
  
  source_group(TREE ${CXBXR_ROOT_DIR}/src PREFIX header FILES ${HEADERS})
 diff --git a/src/common/Crossbar.cpp b/src/common/Crossbar.cpp
 new file mode 100644
-index 0000000..40b03dd
+index 0000000..e217aef
 --- /dev/null
 +++ b/src/common/Crossbar.cpp
-@@ -0,0 +1,686 @@
+@@ -0,0 +1,795 @@
 +// This file belongs to the Crossbar version of Cxbx-Reloaded. See Crossbar.hpp.
 +//
 +// This program is free software; you can redistribute it and/or modify it under
@@ -590,6 +591,115 @@ index 0000000..40b03dd
 +  state->Apply();
 +}
 +
++// ---- the picture on the TV as a texture ----
++namespace {
++std::atomic_uint32_t screen_memory = 0;
++Microsoft::WRL::ComPtr<IDirect3DTexture9> screen;
++IDirect3DDevice9* screen_device = nullptr;
++int screen_unused = 0;  // finished pictures since the game last used it
++
++bool CopyScreen(IDirect3DDevice9* device, IDirect3DSurface9* picture) {
++  Microsoft::WRL::ComPtr<IDirect3DSurface9> to;
++  return SUCCEEDED(screen->GetSurfaceLevel(0, &to)) &&
++         SUCCEEDED(device->StretchRect(picture, nullptr, to.Get(), nullptr, D3DTEXF_NONE));
++}
++}  // namespace
++
++void SetScreenMemory(uint32_t address) { screen_memory = address & 0x07FFFFFF; }
++
++uint32_t ScreenMemory() { return screen_memory; }
++
++IDirect3DBaseTexture9* ScreenTexture(IDirect3DDevice9* device, IDirect3DSurface9* picture,
++                                     bool now) {
++  D3DSURFACE_DESC want = {}, have = {};
++  picture->GetDesc(&want);
++  if (screen) {
++    screen->GetLevelDesc(0, &have);
++  }
++  if (!screen || screen_device != device || have.Width != want.Width ||
++      have.Height != want.Height) {
++    screen_device = device;
++    if (FAILED(device->CreateTexture(want.Width, want.Height, 1, D3DUSAGE_RENDERTARGET,
++                                     D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT,
++                                     screen.ReleaseAndGetAddressOf(), nullptr))) {
++      screen.Reset();
++      return nullptr;
++    }
++    now = true;
++  }
++  screen_unused = 0;
++  if (now && !CopyScreen(device, picture)) {
++    screen.Reset();
++    return nullptr;
++  }
++  return screen.Get();
++}
++
++void FirstLines(IDirect3DDevice9* device, IDirect3DSurface9* from, IDirect3DSurface9* to,
++                const RECT& area, long x, long y) {
++  D3DSURFACE_DESC size = {};
++  from->GetDesc(&size);
++  const long w = size.Width, h = size.Height;
++  const long wide = (x * (area.right - area.left) + w - 1) / w;
++  const long high = (y * (area.bottom - area.top) + h - 1) / h;
++  const RECT column = {x, 0, x + 1, h}, row = {0, y, w, y + 1};
++  const RECT left = {area.left, area.top, area.left + wide, area.bottom};
++  const RECT top = {area.left, area.top, area.right, area.top + high};
++  if (wide > 0 && high > 0 && x < w && y < h) {
++    device->StretchRect(from, &column, to, &left, D3DTEXF_NONE);
++    device->StretchRect(from, &row, to, &top, D3DTEXF_NONE);
++  }
++}
++
++void KeepScreen(IDirect3DDevice9* device, IDirect3DSurface9* picture, long x, long y) {
++  if (!screen || screen_device != device) {
++    return;
++  }
++  // The texture itself stays, because the game may still have it set.
++  if (++screen_unused < 120 && CopyScreen(device, picture)) {
++    Microsoft::WRL::ComPtr<IDirect3DSurface9> to;
++    D3DSURFACE_DESC size = {};
++    screen->GetSurfaceLevel(0, &to);
++    to->GetDesc(&size);
++    FirstLines(device, picture, to.Get(), {0, 0, long(size.Width), long(size.Height)}, x, y);
++  }
++}
++
++std::string Where(const CONTEXT& state) {
++  const auto place = [](DWORD address) -> std::string {
++    HMODULE module = nullptr;
++    char path[MAX_PATH] = {}, text[MAX_PATH + 16];
++    MEMORY_BASIC_INFORMATION memory = {};
++    if (!VirtualQuery(reinterpret_cast<void*>(address), &memory, sizeof(memory)) ||
++        !(memory.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
++                            PAGE_EXECUTE_WRITECOPY)) ||
++        !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
++                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                            reinterpret_cast<const char*>(address), &module) ||
++        !GetModuleFileNameA(module, path, MAX_PATH)) {
++      return {};
++    }
++    const char* name = std::strrchr(path, '\\');
++    std::snprintf(text, sizeof(text), "%s+%lX", name ? name + 1 : path,
++                  address - reinterpret_cast<DWORD>(module));
++    return text;
++  };
++  std::string all = place(state.Eip);
++  int found = 0;
++  for (DWORD at = state.Esp & ~3; at < state.Esp + 4096 && found < 16; at += 4) {
++    MEMORY_BASIC_INFORMATION memory = {};
++    if (!VirtualQuery(reinterpret_cast<void*>(at), &memory, sizeof(memory)) ||
++        memory.State != MEM_COMMIT || (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
++      break;
++    }
++    if (const std::string one = place(*reinterpret_cast<DWORD*>(at)); !one.empty()) {
++      all += " " + one;
++      ++found;
++    }
++  }
++  return all;
++}
++
 +bool Wide() { return wide; }
 +
 +long Volume(long volume) { return mute ? -10000 : volume; }
@@ -725,10 +835,10 @@ index 0000000..40b03dd
 +}  // namespace crossbar
 diff --git a/src/common/Crossbar.hpp b/src/common/Crossbar.hpp
 new file mode 100644
-index 0000000..dc86f16
+index 0000000..d4a3eb2
 --- /dev/null
 +++ b/src/common/Crossbar.hpp
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,95 @@
 +// This file belongs to the Crossbar version of Cxbx-Reloaded.
 +//
 +// Crossbar starts the emulator with /host <window>. The game then draws inside
@@ -745,6 +855,7 @@ index 0000000..dc86f16
 +#include <cstdint>
 +#include <string>
 +
++struct IDirect3DBaseTexture9;
 +struct IDirect3DDevice9;
 +struct IDirect3DSurface9;
 +
@@ -780,6 +891,22 @@ index 0000000..dc86f16
 +void SetBrightness(const void* table);
 +void Brightness(IDirect3DDevice9* device, IDirect3DSurface9* picture);
 +
++// Where the picture on the TV lies in the memory of the console.
++void SetScreenMemory(uint32_t address);
++uint32_t ScreenMemory();
++// A game may use the picture on the TV as a texture, for example for motion
++// trails. Gives the last finished picture, or with now the unfinished one.
++IDirect3DBaseTexture9* ScreenTexture(IDirect3DDevice9* device, IDirect3DSurface9* picture, bool now);
++// Called with every finished picture, costs nothing unless the game needs it.
++// The first x columns and y rows are not reliable.
++void KeepScreen(IDirect3DDevice9* device, IDirect3DSurface9* picture, long x, long y);
++// Shows the line after the first x columns and y rows in their place.
++void FirstLines(IDirect3DDevice9* device, IDirect3DSurface9* from, IDirect3DSurface9* to,
++                const RECT& area, long x, long y);
++
++// For error reports: the program file and place of a crash and of the calls before it.
++std::string Where(const CONTEXT& state);
++
 +// The screen is wide: games that can use all of it do so.
 +bool Wide();
 +
@@ -809,10 +936,10 @@ index 0000000..dc86f16
 +}  // namespace crossbar
 diff --git a/src/common/CrossbarDisc.cpp b/src/common/CrossbarDisc.cpp
 new file mode 100644
-index 0000000..d11499b
+index 0000000..145bf6b
 --- /dev/null
 +++ b/src/common/CrossbarDisc.cpp
-@@ -0,0 +1,529 @@
+@@ -0,0 +1,531 @@
 +// This file belongs to the Crossbar version of Cxbx-Reloaded. See Crossbar.hpp.
 +//
 +// With /iso <file> /disc <folder> the game reads its files directly from the
@@ -1118,6 +1245,8 @@ index 0000000..d11499b
 +                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 +  if (file == INVALID_HANDLE_VALUE) {
 +    Say("The file of the disc could not be opened.");
++    // Without its files the game would only crash.
++    TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
 +    return;
 +  }
 +  FILETIME time = {};
@@ -1587,7 +1716,7 @@ index 5bb2e30..4b1b8e5 100644
  }
  
 diff --git a/src/core/hle/D3D8/Direct3D9/Direct3D9.cpp b/src/core/hle/D3D8/Direct3D9/Direct3D9.cpp
-index 9e76e1d..68bd109 100644
+index 9e76e1d..afce86b 100644
 --- a/src/core/hle/D3D8/Direct3D9/Direct3D9.cpp
 +++ b/src/core/hle/D3D8/Direct3D9/Direct3D9.cpp
 @@ -87,6 +87,7 @@
@@ -1671,7 +1800,27 @@ index 9e76e1d..68bd109 100644
      // remove D3DSGR_IMMEDIATE
      DWORD dwPCFlags = dwFlags & (~0x00000002);
      D3DGAMMARAMP PCRamp;
-@@ -5639,10 +5655,22 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
+@@ -5470,6 +5486,19 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
+ 			if (hRet != D3D_OK) {
+ 				EmuLog(LOG_LEVEL::WARNING, "Couldn't blit Xbox BackBuffer to host BackBuffer : %X", hRet);
+ 			}
++
++			// Crossbar: in higher resolutions a game's rectangles over the whole picture start half a pixel of the
++			// console late and miss the first line at the top and on the left. The line after it is shown there.
++			D3DSURFACE_DESC from;
++			LONG x = 0, y = 0;
++			if (hRet == D3D_OK && SUCCEEDED(pXboxBackBufferHostSurface->GetDesc(&from)) && from.Height > GetPixelContainerHeight(g_pXbox_BackBufferSurface)) {
++				float smoothX, smoothY; // the console's edge smoothing makes the picture bigger
++				GetMultiSampleScaleRaw(smoothX, smoothY);
++				x = (LONG)std::ceil(0.53125 * smoothX * from.Width / GetPixelContainerWidth(g_pXbox_BackBufferSurface));
++				y = (LONG)std::ceil(0.53125 * smoothY * from.Height / GetPixelContainerHeight(g_pXbox_BackBufferSurface));
++				crossbar::FirstLines(g_pD3DDevice, pXboxBackBufferHostSurface, pCurrentHostBackBuffer, dest, x, y);
++			}
++			crossbar::KeepScreen(g_pD3DDevice, pXboxBackBufferHostSurface, x, y);
+ 		}
+ 
+ 		// Is there an overlay to be presented too?
+@@ -5639,10 +5668,22 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
              }
  		}
  
@@ -1694,7 +1843,7 @@ index 9e76e1d..68bd109 100644
  		pCurrentHostBackBuffer->Release();
  	}
  
-@@ -5654,6 +5682,9 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
+@@ -5654,6 +5695,9 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
  	}
  	DEBUG_D3DRESULT(hRet, "g_pD3DDevice->Present");
  
@@ -1704,7 +1853,7 @@ index 9e76e1d..68bd109 100644
  	hRet = g_pD3DDevice->BeginScene();
  
      // RenderStates need reapplying each frame, but can be re-used between draw calls
-@@ -5693,9 +5724,14 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
+@@ -5693,9 +5737,14 @@ xbox::dword_xt WINAPI xbox::EMUPATCH(D3DDevice_Swap)
          auto targetDuration = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(frameMs));
          auto targetTimestamp = frameStartTime + targetDuration;
          SleepPrecise(targetTimestamp);
@@ -1721,6 +1870,66 @@ index 9e76e1d..68bd109 100644
  
  	g_renderbase->UpdateFPSCounter();
  
+@@ -7958,6 +8007,23 @@ IDirect3DBaseTexture* CxbxConvertXboxSurfaceToHostTexture(xbox::X_D3DBaseTexture
+ 	return pNewHostBaseTexture;
+ }
+ 
++// Crossbar: where the picture on the TV lies in the memory of the console
++static uint32_t CrossbarScreenMemory()
++{
++	static uint32_t screen = 0;
++	static xbox::addr_xt back = 0;
++
++	if (back != g_pXbox_BackBufferSurface->Data) {
++		back = g_pXbox_BackBufferSurface->Data;
++		screen = crossbar::ScreenMemory();
++		if (XB_TRMP(D3DDevice_GetBackBuffer) != nullptr || XB_TRMP(D3DDevice_GetBackBuffer_8__LTCG_eax1) != nullptr ||
++			XB_TRMP(D3DDevice_GetBackBuffer2) != nullptr || XB_TRMP(D3DDevice_GetBackBuffer2_0__LTCG_eax1) != nullptr) {
++			screen = CxbxrImpl_GetBackBuffer2(-1)->Data & 0x07FFFFFF;
++		}
++	}
++	return screen;
++}
++
+ void CxbxUpdateHostTextures()
+ {
+ 	PERF_SCOPE(PERF_CAT_UPDATE_TEXTURES);
+@@ -7983,9 +8049,25 @@ void CxbxUpdateHostTextures()
+ 
+ 		IDirect3DBaseTexture* pHostBaseTexture = nullptr;
+ 		bool bNeedRelease = false;
++		bool bUnfinished = false; // a copy of a picture that the game still draws
+ 		if (pXboxBaseTexture != xbox::zeroptr) {
+ 			DWORD XboxResourceType = GetXboxCommonResourceType(pXboxBaseTexture);
+-			switch (XboxResourceType) {
++
++			// Crossbar: the picture on the TV, which only the graphics card of the PC has
++			auto pScreen = (xbox::X_D3DPixelContainer*)pXboxBaseTexture;
++			if ((XboxResourceType == X_D3DCOMMON_TYPE_TEXTURE || XboxResourceType == X_D3DCOMMON_TYPE_SURFACE) && xboxData != 0 && pScreen->Size != 0 && g_pXbox_BackBufferSurface != xbox::zeroptr) {
++				bUnfinished = (xboxData & 0x07FFFFFF) == (g_pXbox_BackBufferSurface->Data & 0x07FFFFFF) && pScreen->Size == g_pXbox_BackBufferSurface->Size;
++				if (bUnfinished || (xboxData & 0x07FFFFFF) == CrossbarScreenMemory()) {
++					if (IDirect3DSurface* pHostPicture = GetHostSurface(g_pXbox_BackBufferSurface, D3DUSAGE_RENDERTARGET)) {
++						pHostBaseTexture = crossbar::ScreenTexture(g_pD3DDevice, pHostPicture, bUnfinished);
++					}
++				}
++			}
++
++			if (pHostBaseTexture != nullptr) {
++				g_HostTextureFormats[stage] = D3DFMT_X8R8G8B8;
++			}
++			else switch (XboxResourceType) {
+ 			case X_D3DCOMMON_TYPE_TEXTURE:
+ 				pHostBaseTexture = GetHostBaseTexture(pXboxBaseTexture, /*D3DUsage=*/0, stage);
+ 				break;
+@@ -8015,7 +8097,7 @@ void CxbxUpdateHostTextures()
+ 		HRESULT hRet = g_pD3DDevice->SetTexture(stage, pHostBaseTexture);
+ 		DEBUG_D3DRESULT(hRet, "g_pD3DDevice->SetTexture");
+ 		s_lastHostTexture[stage] = pHostBaseTexture;
+-		s_lastXboxTexture[stage] = pXboxBaseTexture;
++		s_lastXboxTexture[stage] = bUnfinished ? nullptr : pXboxBaseTexture;
+ 		s_lastXboxTextureData[stage] = xboxData;
+ 
+ 		if (bNeedRelease) {
 diff --git a/src/core/hle/DSOUND/DirectSound/DirectSound.cpp b/src/core/hle/DSOUND/DirectSound/DirectSound.cpp
 index dd6d68b..7ee36ad 100644
 --- a/src/core/hle/DSOUND/DirectSound/DirectSound.cpp
@@ -1793,6 +2002,27 @@ index 1371749..e5d5570 100644
  }
  
  //TODO: RadWolfie - Need to implement DirectSoundBuffer create support. Or not able to do so due to all three classes function differently.
+diff --git a/src/core/kernel/exports/EmuKrnlAv.cpp b/src/core/kernel/exports/EmuKrnlAv.cpp
+index adaa1f2..0d09171 100644
+--- a/src/core/kernel/exports/EmuKrnlAv.cpp
++++ b/src/core/kernel/exports/EmuKrnlAv.cpp
+@@ -31,6 +31,7 @@
+ 
+ #include <core\kernel\exports\xboxkrnl.h> // For AvGetSavedDataAddress, etc.
+ #include "EmuKrnlLogging.h"
++#include "common\Crossbar.hpp"
+ 
+ // prevent name collisions
+ namespace NtDll
+@@ -267,6 +268,8 @@ XBSYSAPI EXPORTNUM(3) xbox::ulong_xt NTAPI xbox::AvSetDisplayMode
+ 		LOG_FUNC_ARG(FrameBuffer)
+ 		LOG_FUNC_END;
+ 
++	crossbar::SetScreenMemory(FrameBuffer);
++
+ 	if (Mode == AV_MODE_OFF) {
+ 		Mode = AV_MODE_640x480_TO_NTSC_M_YC	| AV_MODE_FLAGS_DACA_DISABLE | AV_MODE_FLAGS_DACB_DISABLE
+ 			| AV_MODE_FLAGS_DACC_DISABLE | AV_MODE_FLAGS_DACD_DISABLE;
 diff --git a/src/core/kernel/exports/EmuKrnlIo.cpp b/src/core/kernel/exports/EmuKrnlIo.cpp
 index d67a4d7..55bb66e 100644
 --- a/src/core/kernel/exports/EmuKrnlIo.cpp
@@ -1954,6 +2184,36 @@ index 747b334..70426aa 100644
  	{
  		auto expected = CxbxKrnl_Xbe->GameRegionToString();
  		auto actual = CxbxKrnl_Xbe->GameRegionToString(EEPROM->EncryptedSettings.GameRegion);
+diff --git a/src/core/kernel/support/Emu.cpp b/src/core/kernel/support/Emu.cpp
+index a1e9c7d..9780a9d 100644
+--- a/src/core/kernel/support/Emu.cpp
++++ b/src/core/kernel/support/Emu.cpp
+@@ -32,6 +32,7 @@
+ #include "core\kernel\init\CxbxKrnl.h"
+ #include "core/kernel/support/PatchRdtsc.hpp"
+ #include "Emu.h"
++#include "common\Crossbar.hpp"
+ #include "devices\x86\EmuX86.h"
+ #include "EmuShared.h"
+ #include "common/cxbxr.hpp" // For CxbxrShutDown()
+@@ -186,6 +187,7 @@ bool EmuExceptionBreakpointAsk(LPEXCEPTION_POINTERS e)
+ bool EmuExceptionNonBreakpointUnhandledShow(LPEXCEPTION_POINTERS e)
+ {
+ 	EmuExceptionPrintDebugInformation(e, /*IsBreakpointException=*/false);
++	crossbar::Say(("Crashed in " + crossbar::Where(*e->ContextRecord)).c_str());
+ 
+ 	auto result = PopupFatalEx(nullptr, PopupButtons::AbortRetryIgnore, PopupReturn::Abort,
+ 		"  The running xbe has encountered an unhandled exception (Code := 0x%.8X) at address 0x%.08X.\n"
+@@ -195,6 +197,9 @@ bool EmuExceptionNonBreakpointUnhandledShow(LPEXCEPTION_POINTERS e)
+ 		"  Press \"Ignore\" to attempt to continue emulation.",
+ 		e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip);
+ 
++	// Crossbar shows the last line.
++	crossbar::Say("The game crashed");
++
+ 	if (result == PopupReturn::Abort) {
+ 		EmuExceptionExitProcess();
+ 	} else if (result == PopupReturn::Ignore) {
 diff --git a/src/core/kernel/support/NativeHandle.cpp b/src/core/kernel/support/NativeHandle.cpp
 index e2446f0..6c545ef 100644
 --- a/src/core/kernel/support/NativeHandle.cpp
@@ -1995,6 +2255,38 @@ index 3285b63..2ce4f72 100644
  	/*! verify load argument is included */
  	if (!cli_config::hasKey("load")) {
  		PopupError(nullptr, "No /load argument in command line!");
+diff --git a/src/loader/crossbar.rc b/src/loader/crossbar.rc
+new file mode 100644
+index 0000000..233cc03
+--- /dev/null
++++ b/src/loader/crossbar.rc
+@@ -0,0 +1,26 @@
++#include <winver.h>
++VS_VERSION_INFO VERSIONINFO
++FILEVERSION 2,1,1,0
++PRODUCTVERSION 2,1,1,0
++FILEOS VOS_NT_WINDOWS32
++FILETYPE VFT_APP
++BEGIN
++  BLOCK "StringFileInfo"
++  BEGIN
++    BLOCK "040904b0"
++    BEGIN
++      VALUE "CompanyName", "Crossbar, github.com/bleper2005/Crossbar"
++      VALUE "FileDescription", "Engine for original Xbox games (changed Cxbx-Reloaded)"
++      VALUE "FileVersion", "2.1.1"
++      VALUE "InternalName", "cxbxr-ldr"
++      VALUE "LegalCopyright", "Cxbx-Reloaded team, GNU General Public License version 2"
++      VALUE "OriginalFilename", "cxbxr-ldr.exe"
++      VALUE "ProductName", "Crossbar"
++      VALUE "ProductVersion", "2.1.1"
++    END
++  END
++  BLOCK "VarFileInfo"
++  BEGIN
++    VALUE "Translation", 0x409, 1200
++  END
++END
 diff --git a/src/loader/cxbxr-ldr.cpp b/src/loader/cxbxr-ldr.cpp
 index 51e2cdd..324c57b 100644
 --- a/src/loader/cxbxr-ldr.cpp
