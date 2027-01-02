@@ -3,6 +3,7 @@ release.py <engine exe> <engine source folder> <folder with Microsoft's C++ file
 Publish everything in dist/<version> as the GitHub release "v<version>"."""
 import hashlib, json, os, pathlib, re, shutil, subprocess, sys, zipfile
 R = pathlib.Path(__file__).resolve().parent.parent; engine, source, runtime, xbox, xbox_source = map(pathlib.Path, sys.argv[1:6])
+assert max(f.stat().st_mtime for f in (source / "src/xenia").rglob("*") if f.suffix in (".cc", ".h")) <= (R / "engine/crossbar-engine.patch").stat().st_mtime, "engine/crossbar-engine.patch is older than the source: git add -N new files, then git diff HEAD"
 toml = (R / "Cargo.toml").read_text("utf-8"); version = re.search(r'^version = "(.+)"', toml, re.M)[1]; test = sys.argv[6] if len(sys.argv) > 6 else None
 home = pathlib.Path(os.environ.get("CARGO_HOME") or pathlib.Path.home() / ".cargo"); sysroot = subprocess.run(["rustc", "--print", "sysroot"], capture_output=True, text=True, check=True).stdout.strip()
 # No folders of this PC in the programs, and no extra files needed from Microsoft

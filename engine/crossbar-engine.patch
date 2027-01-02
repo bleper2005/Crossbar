@@ -57,16 +57,17 @@ index cd9e236..e7c2a69 100644
                                     ? host_tick_count - last_host_tick_count_
 diff --git a/src/xenia/base/pause_gate.h b/src/xenia/base/pause_gate.h
 new file mode 100644
-index 0000000..ef63d39
+index 0000000..6f86d04
 --- /dev/null
 +++ b/src/xenia/base/pause_gate.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,59 @@
 +#ifndef XENIA_BASE_PAUSE_GATE_H_
 +#define XENIA_BASE_PAUSE_GATE_H_
 +
 +#include <atomic>
 +#include <condition_variable>
 +#include <mutex>
++#include <string>
 +
 +// XeniaSmooth: holds the game while the host program shows its own menu.
 +// Threads are never suspended from outside. They wait here by themselves, in
@@ -79,6 +80,26 @@ index 0000000..ef63d39
 +inline std::atomic<bool> want_cheats{false};
 +inline std::mutex mutex;
 +inline std::condition_variable changed;
++
++// Words that the host wants to show over the game, like a new message.
++inline std::atomic<bool> has_words{false};
++inline std::string words;
++
++inline void Say(std::string text) {
++  std::lock_guard<std::mutex> lock(mutex);
++  words = std::move(text);
++  has_words = true;
++}
++inline bool TakeWords(std::string* out) {
++  if (!has_words.load(std::memory_order_relaxed)) {
++    return false;
++  }
++  std::lock_guard<std::mutex> lock(mutex);
++  *out = std::move(words);
++  words.clear();
++  has_words = false;
++  return !out->empty();
++}
 +
 +inline void Set(bool hold) {
 +  {
@@ -1457,12 +1478,308 @@ index 536260f..f0566d0 100644
    }
  
    if (!has_notified_xmp_startup_ && listener->mask() & kXNotifyXmp) {
+diff --git a/src/xenia/kernel/xam/apps/xgi_app.cc b/src/xenia/kernel/xam/apps/xgi_app.cc
+index d6c86d5..216cc74 100644
+--- a/src/xenia/kernel/xam/apps/xgi_app.cc
++++ b/src/xenia/kernel/xam/apps/xgi_app.cc
+@@ -7,6 +7,7 @@
+  ******************************************************************************
+  */
+ 
++#include "xenia/kernel/xam/crossbar_live.h"
+ #include "xenia/kernel/xam/apps/xgi_app.h"
+ #include "xenia/kernel/xsession.h"
+ 
+@@ -95,6 +96,69 @@ struct XUSER_STATS_RESET {
+   xe::be<uint32_t> view_id;
+ };
+ 
++// What the games get for a leaderboard, one line for a player.
++struct XUSER_STATS_ROW {
++  xe::be<uint64_t> xuid;
++  xe::be<uint32_t> rank;
++  xe::be<uint32_t> unused;
++  xe::be<int64_t> rating;
++  char gamertag[16];
++  xe::be<uint32_t> num_columns;
++  xe::be<uint32_t> columns_ptr;
++};
++static_assert_size(XUSER_STATS_ROW, 0x30);
++struct XUSER_STATS_CELL {
++  xe::be<uint16_t> column_id;
++  uint8_t unused[6];
++  uint8_t type;
++  uint8_t unused2[7];
++  xe::be<uint64_t> value;
++};
++static_assert_size(XUSER_STATS_CELL, 0x18);
++struct XUSER_STATS_READ_SPEC {
++  xe::be<uint32_t> view_id;
++  xe::be<uint32_t> num_columns;
++  xe::be<uint16_t> columns[0x40];
++};
++static_assert_size(XUSER_STATS_READ_SPEC, 0x88);
++struct XSESSION_VIEW_PROPERTIES {
++  xe::be<uint32_t> view_id;
++  xe::be<uint32_t> num_properties;
++  xe::be<uint32_t> properties_ptr;
++};
++static_assert_size(XSESSION_VIEW_PROPERTIES, 0xC);
++struct XSESSION_PROPERTY {
++  xe::be<uint32_t> property_id;
++  uint32_t unused;
++  uint8_t type;
++  uint8_t unused2[7];
++  xe::be<uint64_t> value;
++};
++static_assert_size(XSESSION_PROPERTY, 0x18);
++
++// Numbers of 4 bytes are in the upper half. The type is kept with the column.
++static int64_t StatValue(uint8_t type, uint64_t value) {
++  return type == 2 || type == 3 || type == 7
++             ? static_cast<int64_t>(value)
++             : static_cast<int32_t>(value >> 32);
++}
++static uint64_t StatBytes(uint8_t type, int64_t value) {
++  return type == 2 || type == 3 || type == 7
++             ? static_cast<uint64_t>(value)
++             : static_cast<uint64_t>(static_cast<uint32_t>(value)) << 32;
++}
++static std::string Bytes(Memory* memory, uint32_t address, uint32_t size) {
++  std::string out;
++  if (!address || !memory->LookupHeap(address)) {
++    return "-";
++  }
++  const auto p = memory->TranslateVirtual<const xe::be<uint32_t>*>(address);
++  for (uint32_t i = 0; i < size / 4; i++) {
++    out += fmt::format("{:08X} ", p[i].get());
++  }
++  return out;
++}
++
+ struct XUSER_ANID {
+   xe::be<uint32_t> user_index;
+   xe::be<uint32_t> cchAnIdBuffer;
+@@ -104,6 +168,127 @@ struct XUSER_ANID {
+ 
+ XgiApp::XgiApp(KernelState* kernel_state) : App(kernel_state, 0xFB) {}
+ 
++void XgiApp::WriteStats(uint32_t view, uint32_t count, uint32_t address) {
++  XELOGI("Score for leaderboard {:08X}: {}", view,
++         Bytes(memory_, address, std::min(count, 8u) * 0x18));
++  const auto table =
++      kernel_state_->xam_state()->spa_info()->GetStatsView(view);
++  if (!table || count > 128 || !address || !memory_->LookupHeap(address)) {
++    return;
++  }
++  const auto p = memory_->TranslateVirtual<const XSESSION_PROPERTY*>(address);
++  std::optional<int64_t> rating;
++  std::vector<std::pair<uint32_t, int64_t>> columns;
++  for (uint32_t i = 0; i < count; i++) {
++    for (const auto& c : table->shared_view.column_entries) {
++      if (c.property_id != p[i].property_id) {
++        continue;
++      }
++      const int64_t value = StatValue(p[i].type, p[i].value);
++      if (c.attribute_id == 0xFFFE) {
++        rating = value;
++      } else {
++        columns.emplace_back(c.attribute_id | uint32_t(p[i].type) << 16,
++                             value);
++      }
++    }
++  }
++  if (rating) {
++    LiveWriteScore(view, *rating, columns);
++  }
++}
++
++X_HRESULT XgiApp::ReadStats(uint32_t num_xuids, uint32_t xuids_address,
++                            uint32_t num_specs, uint32_t specs_address,
++                            uint32_t size_address, uint32_t address) {
++  if (!num_xuids || num_xuids > 101 || !num_specs || num_specs > 64 ||
++      !memory_->LookupHeap(xuids_address) ||
++      !memory_->LookupHeap(specs_address)) {
++    return X_E_INVALIDARG;
++  }
++  const auto xuids =
++      memory_->TranslateVirtual<const xe::be<uint64_t>*>(xuids_address);
++  const auto specs =
++      memory_->TranslateVirtual<const XUSER_STATS_READ_SPEC*>(specs_address);
++  uint32_t need = 8 + num_specs * sizeof(XUSER_STATS_VIEW) + 8;
++  for (uint32_t i = 0; i < num_specs; i++) {
++    XELOGI("  leaderboard {:08X}, {} columns", specs[i].view_id.get(),
++           specs[i].num_columns.get());
++    need += num_xuids * (sizeof(XUSER_STATS_ROW) +
++                         std::min<uint32_t>(specs[i].num_columns, 0x40) *
++                             sizeof(XUSER_STATS_CELL));
++  }
++  // The size is a number, or the address of one.
++  uint32_t room = size_address;
++  xe::be<uint32_t>* size = nullptr;
++  if (size_address > 0x10000 && memory_->LookupHeap(size_address)) {
++    size = memory_->TranslateVirtual<xe::be<uint32_t>*>(size_address);
++    room = *size;
++  }
++  if (room < need || !address) {
++    if (size) {
++      *size = need;
++    }
++    return X_HRESULT_FROM_WIN32(X_ERROR_INSUFFICIENT_BUFFER);
++  }
++  auto base = memory_->TranslateVirtual<uint8_t*>(address);
++  std::memset(base, 0, need);
++  std::vector<uint64_t> who;
++  for (uint32_t i = 0; i < num_xuids; i++) {
++    who.push_back(xuids[i]);
++  }
++  xe::store_and_swap<uint32_t>(base, num_specs);
++  xe::store_and_swap<uint32_t>(base + 4, address + 8);
++  auto views = reinterpret_cast<XUSER_STATS_VIEW*>(base + 8);
++  uint32_t at = xe::round_up(
++      8 + num_specs * static_cast<uint32_t>(sizeof(XUSER_STATS_VIEW)), 8u);
++  for (uint32_t i = 0; i < num_specs; i++) {
++    LiveBoard board;
++    if (!LiveReadBoard(specs[i].view_id, 0, num_xuids, who, &board)) {
++      return 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
++    }
++    const uint32_t columns = std::min<uint32_t>(specs[i].num_columns, 0x40);
++    views[i].ViewId = specs[i].view_id.get();
++    views[i].TotalViewRows = board.total;
++    views[i].NumRows = num_xuids;
++    views[i].pRows = address + at;
++    auto rows = reinterpret_cast<XUSER_STATS_ROW*>(base + at);
++    at += num_xuids * sizeof(XUSER_STATS_ROW);
++    for (uint32_t k = 0; k < num_xuids; k++) {
++      auto cells = reinterpret_cast<XUSER_STATS_CELL*>(base + at);
++      rows[k].xuid = who[k];
++      rows[k].num_columns = columns;
++      rows[k].columns_ptr = columns ? address + at : 0;
++      at += columns * sizeof(XUSER_STATS_CELL);
++      const LiveRow* found = nullptr;
++      for (const auto& r : board.rows) {
++        if (r.xuid == who[k]) {
++          found = &r;
++        }
++      }
++      if (found) {
++        rows[k].rank = found->rank;
++        rows[k].rating = found->rating;
++        xe::string_util::copy_truncating(rows[k].gamertag, found->tag,
++                                         xe::countof(rows[k].gamertag));
++      }
++      for (uint32_t c = 0; c < columns; c++) {
++        cells[c].column_id = specs[i].columns[c].get();
++        cells[c].type = 0xFF;  // nothing there
++        for (const auto& v :
++             found ? found->columns
++                   : std::vector<std::pair<uint32_t, int64_t>>()) {
++          if ((v.first & 0xFFFF) == specs[i].columns[c]) {
++            cells[c].type = static_cast<uint8_t>(v.first >> 16);
++            cells[c].value = StatBytes(cells[c].type, v.second);
++          }
++        }
++      }
++    }
++  }
++  return X_E_SUCCESS;
++}
++
+ // http://mb.mirage.org/bugzilla/xliveless/main.c
+ 
+ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
+@@ -222,6 +407,21 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
+       // Allow offline session creation, but do not allow Xbox Live featured
+       // session creation.
+ 
++      if (LiveOn()) {
++        // There is no multiplayer, but games only write scores in a session.
++        if (session_info_ptr) {
++          std::memset(memory_->TranslateVirtual(session_info_ptr), 0, 0x3C);
++          xe::store_and_swap<uint64_t>(
++              memory_->TranslateVirtual(session_info_ptr),
++              0xAE00000000000001ull);
++        }
++        if (nonce_ptr) {
++          xe::store_and_swap<uint64_t>(memory_->TranslateVirtual(nonce_ptr),
++                                       0x1122334455667788ull);
++        }
++        return X_E_SUCCESS;
++      }
++
+       if (IsXboxLiveSession(static_cast<SessionFlags>(flags))) {
+         return 0x80155209;  // X_ONLINE_E_SESSION_NOT_LOGGED_ON
+       }
+@@ -271,7 +471,41 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
+         xe::be<uint32_t> results_guest_address;
+       }* data = reinterpret_cast<XUserReadStats*>(buffer);
+ 
+-      return 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
++      XELOGI("XUserReadStats: {}", Bytes(memory_, buffer_ptr, 0x1C));
++      if (!LiveOn()) {
++        return 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
++      }
++      return ReadStats(data->xuids_count, data->xuids_guest_address,
++                       data->specs_count, data->specs_guest_address,
++                       data->results_size, data->results_guest_address);
++    }
++    case 0x000B0025: {
++      // XSessionWriteStats(session, xuid, views)
++      XELOGI("XSessionWriteStats: {}", Bytes(memory_, buffer_ptr, 0x18));
++      if (!LiveOn()) {
++        return X_E_SUCCESS;
++      }
++      struct {
++        xe::be<uint32_t> session_ptr;
++        xe::be<uint32_t> unused;
++        xe::be<uint64_t> xuid;
++        xe::be<uint32_t> num_views;
++        xe::be<uint32_t> views_ptr;
++      } const* data = reinterpret_cast<decltype(data)>(buffer);
++      const auto me = kernel_state_->xam_state()->GetUserProfile(
++          static_cast<uint32_t>(0));
++      if (!me || me->xuid() != data->xuid || data->num_views > 64 ||
++          !memory_->LookupHeap(data->views_ptr)) {
++        return X_E_SUCCESS;
++      }
++      const auto views =
++          memory_->TranslateVirtual<const XSESSION_VIEW_PROPERTIES*>(
++              data->views_ptr);
++      for (uint32_t i = 0; i < data->num_views; i++) {
++        WriteStats(views[i].view_id, views[i].num_properties,
++                   views[i].properties_ptr);
++      }
++      return X_E_SUCCESS;
+     }
+     case 0x000B0036: {
+       // Called after opening xbox live arcade and clicking on xbox live v5759
+diff --git a/src/xenia/kernel/xam/apps/xgi_app.h b/src/xenia/kernel/xam/apps/xgi_app.h
+index dc1d4ba..070e39b 100644
+--- a/src/xenia/kernel/xam/apps/xgi_app.h
++++ b/src/xenia/kernel/xam/apps/xgi_app.h
+@@ -24,6 +24,13 @@ class XgiApp : public App {
+ 
+   X_HRESULT DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
+                                 uint32_t buffer_length) override;
++
++ private:
++  // Leaderboards, kept by Crossbar Live.
++  void WriteStats(uint32_t view, uint32_t count, uint32_t address);
++  X_HRESULT ReadStats(uint32_t num_xuids, uint32_t xuids_address,
++                      uint32_t num_specs, uint32_t specs_address,
++                      uint32_t size_address, uint32_t address);
+ };
+ 
+ }  // namespace apps
 diff --git a/src/xenia/kernel/xam/apps/xlivebase_app.cc b/src/xenia/kernel/xam/apps/xlivebase_app.cc
-index a457266..e75c4b7 100644
+index a457266..7678f3e 100644
 --- a/src/xenia/kernel/xam/apps/xlivebase_app.cc
 +++ b/src/xenia/kernel/xam/apps/xlivebase_app.cc
-@@ -9,8 +9,11 @@
+@@ -7,10 +7,14 @@
+  ******************************************************************************
+  */
  
++#include "xenia/kernel/xam/crossbar_live.h"
  #include "xenia/kernel/xam/apps/xlivebase_app.h"
  
 +#include "xenia/base/cvar.h"
@@ -1473,7 +1790,146 @@ index a457266..e75c4b7 100644
  namespace xe {
  namespace kernel {
  namespace xam {
-@@ -45,7 +48,9 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
+@@ -19,6 +23,138 @@ namespace apps {
+ XLiveBaseApp::XLiveBaseApp(KernelState* kernel_state)
+     : App(kernel_state, 0xFC) {}
+ 
++// Where the online files of a game would be. Games take a failure here as a
++// fatal error, Modern Warfare 2 starts itself again. The arguments are the same
++// as in the netplay version of Xenia Canary.
++X_HRESULT XLiveBaseApp::BuildServerPath(uint32_t args_ptr) {
++  struct PathArgs {
++    xe::be<uint32_t> user_index;
++    uint32_t unused;
++    xe::be<uint64_t> xuid;
++    xe::be<uint32_t> facility;
++    xe::be<uint32_t> info_ptr;
++    xe::be<uint32_t> info_size;
++    xe::be<uint32_t> name_ptr;
++    xe::be<uint32_t> path_ptr;
++    xe::be<uint32_t> length_ptr;
++  };
++  static_assert_size(PathArgs, 0x28);
++  if (!args_ptr) {
++    return X_E_INVALIDARG;
++  }
++  const auto args = memory_->TranslateVirtual<const PathArgs*>(args_ptr);
++  if (!args->length_ptr) {
++    return X_E_INVALIDARG;
++  }
++  uint64_t xuid = args->xuid;
++  if (args->user_index < XUserMaxUserCount) {
++    const auto profile =
++        kernel_state_->xam_state()->GetUserProfile(args->user_index.get());
++    if (!profile) {
++      return 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
++    }
++    xuid = profile->xuid();
++  }
++  std::string name;
++  if (args->name_ptr) {
++    name = xe::to_utf8(xe::string_util::read_u16string_and_swap(
++        memory_->TranslateVirtual<const char16_t*>(args->name_ptr)));
++  }
++  const uint32_t title = kernel_state_->title_id();
++  std::string path;
++  switch (args->facility) {
++    case 1:
++      path = fmt::format(
++          "//xestats/u:{:016x}/{:08x}/{:08x}", xuid, title,
++          args->info_ptr ? memory_
++                               ->TranslateVirtual<const xe::be<uint32_t>*>(
++                                   args->info_ptr)
++                               ->get()
++                         : 0);
++      break;
++    case 2:
++      path = fmt::format("//title.{:08x}/t:{:08x}/{}", title, title, name);
++      break;
++    case 3:
++      path = fmt::format("//tuser.{:08x}/u:{:016x}/{:08x}/{}", title, xuid,
++                         title, name);
++      break;
++    default:
++      return 0x8015C009;  // X_ONLINE_E_STORAGE_INVALID_FACILITY
++  }
++  const auto length =
++      memory_->TranslateVirtual<xe::be<uint32_t>*>(args->length_ptr);
++  const uint32_t need = static_cast<uint32_t>(path.size()) + 1;
++  if (args->path_ptr) {
++    if (*length < need) {
++      return X_E_INVALIDARG;
++    }
++    auto out = memory_->TranslateVirtual<xe::be<uint16_t>*>(args->path_ptr);
++    const auto wide = xe::to_utf16(path);
++    for (size_t i = 0; i < wide.size(); i++) {
++      out[i] = wide[i];
++    }
++    out[wide.size()] = 0;
++  }
++  *length = need;
++  return X_E_SUCCESS;
++}
++
++// The arguments are entries of 16 bytes, the last number of each is the address
++// of the value: user, first friend, how many, size of the buffer, handle.
++X_HRESULT XLiveBaseApp::CreateFriends(uint32_t args_ptr) {
++  if (!args_ptr || !memory_->LookupHeap(args_ptr)) {
++    return X_E_INVALIDARG;
++  }
++  const auto args = memory_->TranslateVirtual<const xe::be<uint32_t>*>(args_ptr);
++  std::string text;
++  for (int i = 0; i < 24; i++) {
++    text += fmt::format("{:08X} ", args[i].get());
++  }
++  XELOGI("XFriendsCreateEnumerator: {}", text);
++  xe::be<uint32_t>* value[5];
++  for (int i = 0; i < 5; i++) {
++    const uint32_t address = args[i * 4 + 3];
++    if (!address || !memory_->LookupHeap(address)) {
++      return X_E_INVALIDARG;
++    }
++    value[i] = memory_->TranslateVirtual<xe::be<uint32_t>*>(address);
++  }
++  const uint32_t first = *value[1], count = *value[2];
++  if (!count || count > 100) {
++    return X_E_INVALIDARG;
++  }
++  const auto friends = LiveFriends();
++  auto e = make_object<XStaticEnumerator<X_ONLINE_FRIEND>>(kernel_state_, count);
++  const X_STATUS result = e->Initialize(*value[0], app_id(), 0x58021, 0x58022, 0);
++  if (XFAILED(result)) {
++    return result;
++  }
++  for (size_t i = first; i < friends.size() && i < first + count; i++) {
++    const auto& f = friends[i];
++    auto item = e->AppendItem();
++    std::memset(item, 0, sizeof(*item));
++    item->xuid[0] = static_cast<uint32_t>(f.xuid >> 32);
++    item->xuid[1] = static_cast<uint32_t>(f.xuid);
++    xe::string_util::copy_truncating(item->gamertag, f.tag,
++                                     xe::countof(item->gamertag));
++    item->state = f.online ? 1 : 0;
++    item->title_id = f.online ? f.title_id : 0;
++    const uint64_t when = (f.seen + 11644473600ull) * 10000000ull;
++    item->user_time[0] = static_cast<uint32_t>(when >> 32);
++    item->user_time[1] = static_cast<uint32_t>(when);
++    const auto words = xe::to_utf16(f.online ? f.game : "");
++    for (size_t k = 0; k < words.size() && k < 63; k++) {
++      item->presence[k] = words[k];
++    }
++    item->presence_size =
++        static_cast<uint32_t>(std::min<size_t>(words.size(), 63) + 1) * 2;
++  }
++  *value[3] = count * static_cast<uint32_t>(sizeof(X_ONLINE_FRIEND));
++  *value[4] = e->handle();
++  return X_E_SUCCESS;
++}
++
+ // http://mb.mirage.org/bugzilla/xliveless/main.c
+ 
+ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
+@@ -45,7 +181,9 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
           - Return is Saved elsewhere and used here
        */
        XELOGD("XLiveBaseLogonGetHR, implemented in netplay");
@@ -1484,7 +1940,7 @@ index a457266..e75c4b7 100644
      }
      case 0x00058004: {
        /* Notes:
-@@ -61,6 +66,10 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
+@@ -61,6 +199,10 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
        // Buffer only set when online
        assert_true(!buffer_length || buffer_length == 4);
        XELOGD("XLiveBaseGetNatType({:08X})", buffer_ptr);
@@ -1495,6 +1951,71 @@ index a457266..e75c4b7 100644
        return 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
      }
      case 0x00058007: {
+@@ -76,10 +218,46 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
+       // We should create a XamEnumerate-able empty list here, but I'm not
+       // sure of the format.
+       // buffer_length seems to be the same ptr sent to 0x00058004.
+-      XELOGD("CXLiveFriends::Enumerate({:08X}, {:08X}) unimplemented",
+-             buffer_ptr, buffer_length);
+-      return X_E_FAIL;
++      XELOGD("CXLiveFriends::Enumerate({:08X}, {:08X})", buffer_ptr,
++             buffer_length);
++      return LiveOn() ? CreateFriends(buffer_length) : X_E_FAIL;
++    }
++    case 0x00058035: {
++      XELOGI("XStorageBuildServerPath({:08X}, {:08X})", buffer_ptr,
++             buffer_length);
++      return LiveOn() ? BuildServerPath(buffer_ptr) : X_E_FAIL;
++    }
++    case 0x0005800E: {
++      // XUserMuteListQuery. There is no voice chat, so nobody is muted.
++      if (!LiveOn()) {
++        break;
++      }
++      if (buffer_length && memory_->LookupHeap(buffer_length)) {
++        xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(buffer_length),
++                                     0);
++      }
++      return X_E_SUCCESS;
++    }
++    case 0x0005801E:  // XPresenceSubscribe
++    case 0x0005801F:  // XPresenceUnsubscribe
++    case 0x00058044:  // XPresenceUnsubscribe
++    case 0x00058056: {
++      XELOGI("Presence {:08X}({:08X}, {:08X})", message, buffer_ptr,
++             buffer_length);
++      return LiveOn() ? X_E_SUCCESS : X_E_FAIL;
+     }
++    case 0x00050008:
++    case 0x00050009:
++    case 0x0005000A:
++    case 0x0005000B:
++    case 0x0005000C: {
++      // Files that the games kept online. None of them are there any more.
++      if (LiveOn()) {
++        XELOGI("XStorage {:08X}({:08X}, {:08X})", message, buffer_ptr,
++               buffer_length);
++        return 0x8015C004;  // X_ONLINE_E_STORAGE_FILE_NOT_FOUND
++      }
++    } break;
+     case 0x00058023: {
+       XELOGD(
+           "CXLiveMessaging::XMessageGameInviteGetAcceptedInfo({:08X}, {:08X}) "
+diff --git a/src/xenia/kernel/xam/apps/xlivebase_app.h b/src/xenia/kernel/xam/apps/xlivebase_app.h
+index bd1fee3..19733e7 100644
+--- a/src/xenia/kernel/xam/apps/xlivebase_app.h
++++ b/src/xenia/kernel/xam/apps/xlivebase_app.h
+@@ -24,6 +24,10 @@ class XLiveBaseApp : public App {
+ 
+   X_HRESULT DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
+                                 uint32_t buffer_length) override;
++
++ private:
++  X_HRESULT CreateFriends(uint32_t args_ptr);
++  X_HRESULT BuildServerPath(uint32_t args_ptr);
+ };
+ 
+ }  // namespace apps
 diff --git a/src/xenia/kernel/xam/cheat_menu.cc b/src/xenia/kernel/xam/cheat_menu.cc
 new file mode 100644
 index 0000000..d9b75aa
@@ -2231,6 +2752,295 @@ index 0000000..bdc9fd3
 +}  // namespace xe
 +
 +#endif  // XENIA_KERNEL_XAM_CHEAT_MENU_H_
+diff --git a/src/xenia/kernel/xam/crossbar_live.cc b/src/xenia/kernel/xam/crossbar_live.cc
+new file mode 100644
+index 0000000..1903422
+--- /dev/null
++++ b/src/xenia/kernel/xam/crossbar_live.cc
+@@ -0,0 +1,198 @@
++/**
++ * XeniaSmooth: Crossbar Live inside the games, see crossbar_live.h.
++ */
++
++#include "xenia/kernel/xam/crossbar_live.h"
++
++#include <atomic>
++#include <chrono>
++#include <filesystem>
++#include <fstream>
++#include <sstream>
++#include <thread>
++
++#include "xenia/base/cvar.h"
++#include "xenia/base/logging.h"
++#include "xenia/base/pause_gate.h"
++#include "xenia/base/string.h"
++#include "xenia/emulator.h"
++#include "xenia/kernel/kernel_state.h"
++#include "xenia/kernel/util/shim_utils.h"
++#include "xenia/kernel/xam/user_profile.h"
++#include "xenia/ui/imgui_drawer.h"
++#include "xenia/ui/imgui_guest_notification.h"
++#include "xenia/ui/window.h"
++#include "xenia/ui/windowed_app_context.h"
++
++DEFINE_path(live_folder, "",
++            "Folder shared with the program around the emulator for Crossbar "
++            "Live.",
++            "Live");
++
++namespace xe {
++namespace kernel {
++namespace xam {
++
++namespace {
++constexpr uint64_t kOnline = 0x0009000000000000ull;
++std::atomic<uint32_t> next_file{1};
++
++std::vector<std::string> Split(const std::string& line) {
++  std::vector<std::string> out;
++  size_t at = 0;
++  for (;;) {
++    size_t tab = line.find('\t', at);
++    out.push_back(line.substr(at, tab == std::string::npos ? tab : tab - at));
++    if (tab == std::string::npos) {
++      return out;
++    }
++    at = tab + 1;
++  }
++}
++uint64_t Number(const std::string& s, int base = 10) {
++  return std::strtoull(s.c_str(), nullptr, base);
++}
++std::vector<std::vector<std::string>> Read(const std::filesystem::path& path) {
++  std::vector<std::vector<std::string>> out;
++  std::ifstream file(path, std::ios::binary);
++  std::string line;
++  while (out.size() < 1000 && std::getline(file, line)) {
++    out.push_back(Split(line));
++  }
++  return out;
++}
++// Under another name first, so nobody reads half a file.
++void Write(const std::string& folder, uint32_t n, const std::string& text) {
++  std::error_code error;
++  const auto path = cvars::live_folder / folder;
++  std::filesystem::create_directories(path, error);
++  const auto name = std::to_string(n);
++  {
++    std::ofstream file(path / (name + ".new"), std::ios::binary);
++    file << text;
++  }
++  std::filesystem::rename(path / (name + ".new"), path / (name + ".txt"),
++                          error);
++}
++uint64_t Me() {
++  const auto profile = kernel_state()->xam_state()->GetUserProfile(
++      static_cast<uint32_t>(0));
++  return profile ? profile->xuid() : 0;
++}
++uint64_t MyNumber() {
++  const auto lines = Read(cvars::live_folder / "friends.txt");
++  return lines.empty() ? 0 : Number(lines[0][0]);
++}
++}  // namespace
++
++bool LiveOn() { return cvars::local_live && !cvars::live_folder.empty(); }
++
++std::vector<LiveFriend> LiveFriends() {
++  std::vector<LiveFriend> out;
++  if (!LiveOn()) {
++    return out;
++  }
++  const auto lines = Read(cvars::live_folder / "friends.txt");
++  for (size_t i = 1; i < lines.size() && out.size() < 100; i++) {
++    const auto& l = lines[i];
++    if (l.size() < 6) {
++      continue;
++    }
++    LiveFriend f;
++    f.xuid = kOnline | Number(l[0]);
++    f.online = l[1] == "1";
++    f.title_id = static_cast<uint32_t>(Number(l[2], 16));
++    f.seen = Number(l[3]);
++    f.tag = l[4].substr(0, 15);
++    f.game = l[5];
++    out.push_back(std::move(f));
++  }
++  return out;
++}
++
++bool LiveReadBoard(uint32_t view, uint32_t from, uint32_t count,
++                   const std::vector<uint64_t>& who, LiveBoard* out) {
++  if (!LiveOn()) {
++    return false;
++  }
++  const uint32_t n = next_file++;
++  const uint64_t me = Me(), number = MyNumber();
++  std::ostringstream text;
++  text << std::hex << kernel_state()->title_id() << std::dec << '\t' << view
++       << '\t' << from << '\t' << count;
++  for (const uint64_t x : who) {
++    text << '\t' << (x == me ? number : x & 0xFFFFFFFFFFFFull);
++  }
++  std::error_code error;
++  const auto answer =
++      cvars::live_folder / "answer" / (std::to_string(n) + ".txt");
++  std::filesystem::remove(answer, error);
++  Write("ask", n, text.str());
++  for (int i = 0; i < 400; i++) {
++    std::this_thread::sleep_for(std::chrono::milliseconds(15));
++    if (!std::filesystem::exists(answer, error)) {
++      continue;
++    }
++    const auto lines = Read(answer);
++    std::filesystem::remove(answer, error);
++    if (lines.empty() || lines[0][0] != "ok" || lines[0].size() < 2) {
++      return false;
++    }
++    out->total = static_cast<uint32_t>(Number(lines[0][1]));
++    for (size_t k = 1; k < lines.size(); k++) {
++      const auto& l = lines[k];
++      if (l.size() < 4) {
++        continue;
++      }
++      LiveRow r;
++      const uint64_t id = Number(l[0]);
++      r.xuid = id == number ? me : kOnline | id;
++      r.rank = static_cast<uint32_t>(Number(l[1]));
++      r.rating = std::strtoll(l[2].c_str(), nullptr, 10);
++      r.tag = l[3].substr(0, 15);
++      for (size_t c = 4; c < l.size(); c++) {
++        const size_t colon = l[c].find(':');
++        if (colon != std::string::npos) {
++          r.columns.emplace_back(
++              static_cast<uint32_t>(Number(l[c].substr(0, colon))),
++              std::strtoll(l[c].c_str() + colon + 1, nullptr, 10));
++        }
++      }
++      out->rows.push_back(std::move(r));
++    }
++    return true;
++  }
++  XELOGW("Crossbar Live: no answer for leaderboard {:08X}", view);
++  return false;
++}
++
++void LiveWriteScore(uint32_t view, int64_t rating,
++                    const std::vector<std::pair<uint32_t, int64_t>>& columns) {
++  if (!LiveOn()) {
++    return;
++  }
++  std::ostringstream text;
++  text << std::hex << kernel_state()->title_id() << std::dec << '\t' << view
++       << '\t' << rating;
++  for (const auto& c : columns) {
++    text << '\t' << c.first << ':' << c.second;
++  }
++  Write("score", next_file++, text.str());
++}
++
++void LiveShowWords() {
++  std::string words;
++  if (!xe::pause_gate::TakeWords(&words)) {
++    return;
++  }
++  auto emulator = kernel_state()->emulator();
++  emulator->display_window()->app_context().CallInUIThread(
++      [drawer = emulator->imgui_drawer(), words] {
++        new xe::ui::XNotifyWindow(drawer, "", words, 0,
++                                  kernel_state()->notification_position_);
++      });
++}
++
++}  // namespace xam
++}  // namespace kernel
++}  // namespace xe
+diff --git a/src/xenia/kernel/xam/crossbar_live.h b/src/xenia/kernel/xam/crossbar_live.h
+new file mode 100644
+index 0000000..26d8834
+--- /dev/null
++++ b/src/xenia/kernel/xam/crossbar_live.h
+@@ -0,0 +1,79 @@
++/**
++ * XeniaSmooth: Crossbar Live inside the games. The program around the emulator
++ * talks to the server; the two share a folder with small text files.
++ *   friends.txt  first line: number and gamertag of the player, then a line for
++ *                every friend: number, online, title, last seen, tag, game
++ *   ask\<n>.txt  the game wants to see a leaderboard; the answer is put into
++ *                answer\<n>.txt
++ *   score\<n>.txt  the game has a new score
++ */
++
++#ifndef XENIA_KERNEL_XAM_CROSSBAR_LIVE_H_
++#define XENIA_KERNEL_XAM_CROSSBAR_LIVE_H_
++
++#include <cstdint>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "xenia/base/byte_order.h"
++#include "xenia/kernel/xenumerator.h"
++
++namespace xe {
++namespace kernel {
++namespace xam {
++
++struct LiveFriend {
++  uint64_t xuid = 0;
++  bool online = false;
++  uint32_t title_id = 0;
++  uint64_t seen = 0;
++  std::string tag;
++  std::string game;
++};
++struct LiveRow {
++  uint64_t xuid = 0;
++  std::string tag;
++  uint32_t rank = 0;
++  int64_t rating = 0;
++  std::vector<std::pair<uint32_t, int64_t>> columns;
++};
++struct LiveBoard {
++  uint32_t total = 0;
++  std::vector<LiveRow> rows;
++};
++
++// The player is signed in to Crossbar Live and the game may use it.
++bool LiveOn();
++std::vector<LiveFriend> LiveFriends();
++// from = first rank, or 0 and the players that are wanted. Waits for the
++// answer, at most some seconds.
++bool LiveReadBoard(uint32_t view, uint32_t from, uint32_t count,
++                   const std::vector<uint64_t>& who, LiveBoard* out);
++void LiveWriteScore(uint32_t view, int64_t rating,
++                    const std::vector<std::pair<uint32_t, int64_t>>& columns);
++// Shows words that the host program sent, like a new message.
++void LiveShowWords();
++
++// What XFriendsCreateEnumerator gives to a game for every friend.
++#pragma pack(push, 4)
++struct X_ONLINE_FRIEND {
++  xe::be<uint32_t> xuid[2];
++  char gamertag[16];
++  xe::be<uint32_t> state;
++  uint8_t session_id[8];
++  xe::be<uint32_t> title_id;
++  xe::be<uint32_t> user_time[2];
++  uint8_t invite_id[8];
++  xe::be<uint32_t> invite_time[2];
++  xe::be<uint32_t> presence_size;
++  xe::be<uint16_t> presence[64];
++};
++#pragma pack(pop)
++static_assert_size(X_ONLINE_FRIEND, 0xC4);
++
++}  // namespace xam
++}  // namespace kernel
++}  // namespace xe
++
++#endif  // XENIA_KERNEL_XAM_CROSSBAR_LIVE_H_
 diff --git a/src/xenia/kernel/xam/user_profile.cc b/src/xenia/kernel/xam/user_profile.cc
 index 95d2c4f..16614da 100644
 --- a/src/xenia/kernel/xam/user_profile.cc
@@ -2284,14 +3094,15 @@ index faa30ca..8315617 100644
    uint32_t type() const { return 1 | 2; /* local | online profile? */ }
  
 diff --git a/src/xenia/kernel/xam/xam_input.cc b/src/xenia/kernel/xam/xam_input.cc
-index b8b4f09..cbaa628 100644
+index b8b4f09..1ac2156 100644
 --- a/src/xenia/kernel/xam/xam_input.cc
 +++ b/src/xenia/kernel/xam/xam_input.cc
-@@ -8,11 +8,13 @@
+@@ -8,11 +8,14 @@
   */
  
  #include "xenia/base/logging.h"
 +#include "xenia/base/pause_gate.h"
++#include "xenia/kernel/xam/crossbar_live.h"
  #include "xenia/emulator.h"
  #include "xenia/hid/input.h"
  #include "xenia/hid/input_system.h"
@@ -2301,15 +3112,16 @@ index b8b4f09..cbaa628 100644
  #include "xenia/kernel/xam/xam_private.h"
  #include "xenia/xbox.h"
  
-@@ -129,6 +131,7 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
+@@ -129,6 +132,8 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
  
    // Games call this with a NULL state ptr, probably as a query.
  
 +  xe::pause_gate::Wait();
++  LiveShowWords();
    uint32_t actual_user_index = user_index;
    // chrispy: change this, logic is not right
    if ((actual_user_index & XUserIndexAny) == XUserIndexAny ||
-@@ -152,6 +155,7 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
+@@ -152,6 +157,7 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
    }
  
    if (input_state && result == X_ERROR_SUCCESS) {
@@ -2361,10 +3173,22 @@ index ba18a38..748e1ce 100644
  }
  DECLARE_XAM_EXPORT1(NetDll_XNetGetEthernetLinkStatus, kNetworking, kStub);
 diff --git a/src/xenia/kernel/xam/xam_user.cc b/src/xenia/kernel/xam/xam_user.cc
-index e41e2c0..e6d4763 100644
+index e41e2c0..4c7ba2b 100644
 --- a/src/xenia/kernel/xam/xam_user.cc
 +++ b/src/xenia/kernel/xam/xam_user.cc
-@@ -515,7 +515,7 @@ dword_result_t XamUserCheckPrivilege_entry(dword_t user_index, dword_t mask,
+@@ -127,7 +127,10 @@ X_HRESULT_result_t XamUserGetSigninInfo_entry(
+   xe::string_util::copy_truncating(info->name, user_profile->name(),
+                                    xe::countof(info->name));
+ 
+-  if (!flags || flags & X_USER_GET_SIGNIN_INFO_OFFLINE_XUID_ONLY) {
++  // Signed in to Live, the online number is asked for too. Without it some
++  // games think that another player signed in and start again and again.
++  if (!flags || flags & X_USER_GET_SIGNIN_INFO_OFFLINE_XUID_ONLY ||
++      user_profile->signin_state() == 2) {
+     info->xuid = user_profile->xuid();
+   }
+ 
+@@ -515,7 +518,7 @@ dword_result_t XamUserCheckPrivilege_entry(dword_t user_index, dword_t mask,
    }
  
    // If we deny everything, games should hopefully not try to do stuff.
@@ -2416,7 +3240,7 @@ index b9fb202..4723c47 100644
    }
  
 diff --git a/src/xenia/ui/window_win.cc b/src/xenia/ui/window_win.cc
-index 7b94d4d..afbdb9a 100644
+index 7b94d4d..6408fa4 100644
 --- a/src/xenia/ui/window_win.cc
 +++ b/src/xenia/ui/window_win.cc
 @@ -10,8 +10,10 @@
@@ -2584,7 +3408,7 @@ index 7b94d4d..afbdb9a 100644
  
  BOOL Win32Window::AdjustWindowRectangle(RECT& rect, DWORD style, BOOL menu,
                                          DWORD ex_style, UINT dpi) const {
-@@ -1093,10 +1152,27 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam,
+@@ -1093,10 +1152,41 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam,
    }
  
    switch (message) {
@@ -2604,6 +3428,20 @@ index 7b94d4d..afbdb9a 100644
 +      }
 +    } break;
 +
++    case WM_APP + 0x52: {
++      // Words for the player. They come as a global atom, which is given back.
++      if (GetHostWindow() && wParam >= 0xC000 && wParam <= 0xFFFF) {
++        WCHAR text[256] = {};
++        const ATOM atom = static_cast<ATOM>(wParam);
++        if (GlobalGetAtomNameW(atom, text, 256)) {
++          xe::pause_gate::Say(
++              xe::to_utf8(reinterpret_cast<const char16_t*>(text)));
++        }
++        GlobalDeleteAtom(atom);
++        return 0;
++      }
++    } break;
++
      case WM_CLOSE:
      // In case the Windows window was somehow forcibly destroyed without
      // WM_CLOSE.
@@ -2612,7 +3450,7 @@ index 7b94d4d..afbdb9a 100644
        if (cursor_auto_hide_timer_) {
          DeleteTimerQueueTimer(nullptr, cursor_auto_hide_timer_, nullptr);
          cursor_auto_hide_timer_ = nullptr;
-@@ -1178,6 +1254,13 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam,
+@@ -1178,6 +1268,13 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam,
        return 0;
      } break;
  
