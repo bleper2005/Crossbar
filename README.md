@@ -62,6 +62,10 @@ After each game, Crossbar also keeps a copy of every save that changed, and the 
 
 Saves of original Xbox games in xemu are on its virtual hard disk, `Xbox data/xemu/disk.qcow2`. Crossbar reads them from there after every game, so they are in **Saved Games**, in the automatic backups and can be copied to and from USB like all others. The two engines have separate saves.
 
+## Box art
+
+The boxes are scans from [XboxUnity](https://xboxunity.net) and from Microsoft's own picture server. Crossbar asks for the title number of a game once and keeps the picture in the folder `Box art`. Nothing else is sent. **Settings**, **Box Art** turns it off. The pictures belong to their publishers and are not part of Crossbar.
+
 ## Crossbar Live
 
 Crossbar Live is the online part of Crossbar. It runs on our own small server and has nothing to do with Xbox Live or Microsoft. There is no multiplayer. It is off until you join, and nothing is sent before that.

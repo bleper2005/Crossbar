@@ -10,7 +10,7 @@ pub struct Config {
     /// Folders with games; the first one also gets the games loaded from USB. Names without a drive letter are next to Crossbar.
     pub game_folders: Vec<PathBuf>, /** single games that stay where they are */ pub isos: Vec<PathBuf>, pub extra_args: Vec<String>, /** the same for the engine of original Xbox games */ pub extra_args_xbox: Vec<String>,
     /// Look for new versions and game settings at the start. version = the one that ran last.
-    pub updates: bool, pub version: String,
+    pub updates: bool, pub version: String, /** the real boxes of the games from the internet, see boxes.rs */ pub boxes: bool,
     /// Which menu is shown, see menu::DASHES. The Xbox menus had no music, so theirs has its own volume.
     pub dash: usize, pub music360: u32,
     /// 0 = changes with the month, 1.. = fixed colour
@@ -34,7 +34,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { xenia: PathBuf::new(), game_folders: vec!["Games".into()], isos: vec![], updates: true, version: String::new(), extra_args: vec![], extra_args_xbox: vec![], dash: 9, music360: 0, colour: 0, daylight: true, sparkles: true,
+        Self { xenia: PathBuf::new(), game_folders: vec!["Games".into()], isos: vec![], updates: true, version: String::new(), boxes: true, extra_args: vec![], extra_args_xbox: vec![], dash: 9, music360: 0, colour: 0, daylight: true, sparkles: true,
             music: 4, sounds: 7, window: false, cheat_menu: true, clock24: false, intro: true, motto: String::new(), pic: 0, engine: PathBuf::new(), usb_speed: 27e6, usb_check: 200e6, unfinished: PathBuf::new(), usb_folders: vec![], played: BTreeMap::new(), favorites: vec![], order: 0, backups: true, names: BTreeMap::new(), last: BTreeMap::new(), tuned: BTreeMap::new(), pad: BTreeMap::new(), patched: BTreeMap::new(), sums: BTreeMap::new(), greeted: false, file: PathBuf::new(), home: PathBuf::new() }
     }
 }

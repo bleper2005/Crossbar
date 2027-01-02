@@ -159,7 +159,7 @@ fn scan_disk(folders: &[PathBuf], data: &Path, home: &Path) -> Library {
         let Ok(mut f) = File::open(&iso) else { continue }; let mut g = Game { name: iso.file_stem().unwrap_or_default().to_string_lossy().into(), size: f.metadata().map(|m| m.len()).unwrap_or(0), ..Default::default() };
         if let Some(n) = g.name.to_lowercase().strip_suffix(".xiso").map(str::len) { g.name.truncate(n); }
         let Some(id) = title_id(&mut f) else { // not for the 360
-            let Some(x) = crate::xbox::about(&mut f) else { continue }; let n = clean(&x.name); if !n.is_empty() { g.name = n; } g.old = true; g.id = x.id; g.iso = iso; g.saves = crate::xbox::saves(home, x.id); g.saves.sort_by_key(|s| std::cmp::Reverse(s.when)); lib.games.push(g); continue;
+            let Some(x) = crate::xbox::about(&mut f) else { continue }; let n = clean(&x.name).replace("Half - Life", "Half-Life"); if !n.is_empty() { g.name = n; } /* the disc says it with spaces */ g.old = true; g.id = x.id; g.iso = iso; g.saves = crate::xbox::saves(home, x.id); g.saves.sort_by_key(|s| std::cmp::Reverse(s.when)); lib.games.push(g); continue;
         }; g.id = id; g.iso = iso;
         if let Some(x) = data.as_ref().and_then(|d| gpd(&d.join(format!("{id:08X}.gpd")))) { if let Some(n) = x.name.map(|n| clean(&n)).filter(|n| !n.is_empty() && !g.name.starts_with(&format!("{n} - "))) { g.name = n; } g.list_from(x.list); }
         if let Some(p) = &profile {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.1.0 (January 2, 2027)
+- Your games stand on the shelves in their real boxes now, in every style that shows boxes. Crossbar gets the scans by itself, for Xbox 360 and original Xbox games. Discs that share a number, like GTA IV and Episodes from Liberty City, get their own box.
+- If you want another one, press Y on a game and choose Other Box Art. It goes through all official boxes of the game, for example from other countries.
+- New in the settings: Box Art. Turned off, Crossbar makes the boxes from the picture on the disc, like before, and asks nothing on the internet. A cover you chose yourself always comes first.
+
 ## 3.0.0 (January 2, 2027)
 - A new style, now the normal one: your games as boxes on shelves, with the last played ones first. It is still the crossbar of the PS3 underneath, with a little Xbox 360. The old one is called PS3 Style, and your choice stays if you already used Crossbar.
 - Crossbar Live: friends, who is online and what they play, messages, and your achievements next to theirs. It works in every style and in the Guide over a game. It runs on our own server and has no multiplayer. It is off until you join, with no email and no password.
